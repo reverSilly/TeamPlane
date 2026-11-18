@@ -57,3 +57,10 @@ class ReplanDecision(BaseModel):
 class BlockedByCreate(BaseModel):
     dependency_id: str
     note: str = ""
+
+
+class ReviewDecision(BaseModel):
+    """A person's call on a piece of work. The checker never fills this in."""
+
+    decision: str = "accept"  # accept | revise
+    note: str = ""

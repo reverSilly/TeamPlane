@@ -26,11 +26,18 @@ class TaskStatus(StrEnum):
 
 
 class EvidenceState(StrEnum):
+    """Where a piece of evidence stands, expressed as a human decision state.
+
+    There is no ``passed`` or ``failed`` here on purpose. A model can read an
+    artifact and write a report, but it cannot decide that work is accepted.
+    Acceptance is a human act recorded in this enum.
+    """
+
     MISSING = "missing"
-    RECEIVED = "received"
-    NEEDS_REVIEW = "needs_review"
-    PASSED = "passed"
-    FAILED = "failed"
+    RECEIVED = "received"  # artifact arrived, no reading yet
+    REVIEWED = "reviewed"  # model wrote a report, waiting for a human
+    ACCEPTED = "accepted"  # leader accepted it
+    REVISE_REQUESTED = "revise_requested"  # leader asked for another pass
     BLOCKED = "blocked"
 
 
@@ -61,10 +68,26 @@ class ReplanStatus(StrEnum):
     REJECTED = "rejected"
 
 
-class CheckStatus(StrEnum):
-    PASS = "pass"
-    FAIL = "fail"
-    UNKNOWN = "unknown"
+class CriterionVerdict(StrEnum):
+    """How one acceptance criterion reads in this artifact, per the model."""
+
+    MET = "met"
+    PARTIAL = "partial"
+    NOT_MET = "not_met"
+    UNCLEAR = "unclear"
+
+
+class CriterionReview(BaseModel):
+    """One criterion, read against the artifact, with a quote to stand on.
+
+    ``quote`` is what makes the review challengeable: without it the model's
+    opinion is unverifiable, and the member has no way to argue back.
+    """
+
+    criterion: str
+    verdict: CriterionVerdict
+    quote: str = ""
+    comment: str = ""
 
 
 class Requirement(BaseModel):
@@ -173,24 +196,18 @@ def _has_cycle(graph: dict[str, list[str]]) -> bool:
     return any(visit(node) for node in graph)
 
 
-class EvidenceCheck(BaseModel):
-    check_id: str
-    kind: str
-    status: CheckStatus
-    message: str
-    deterministic: bool = True
-    source_ref: str | None = None
-    details: dict[str, Any] = Field(default_factory=dict)
-
-
 class EvidenceResult(BaseModel):
+    """What the checker produced: a report and a recommendation, not a verdict."""
+
     artifact_id: str
     task_id: str
     state: EvidenceState
     summary: str
-    checks: list[EvidenceCheck]
-    confidence: float = Field(ge=0.0, le=1.0)
-    rubric_version: str = "0.1"
+    report: str = ""
+    recommendation: str = "need_more_info"  # accept | revise | need_more_info
+    reviews: list[CriterionReview] = Field(default_factory=list)
+    model: str = ""
+    rubric_version: str = "0.2"
 
 
 class RiskOption(BaseModel):

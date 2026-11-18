@@ -241,18 +241,39 @@ def seed_demo(repository: Repository, artifact_dir: Path) -> str | None:
         project_id=project_id,
         task_id=task_map["T1"]["id"],
         artifact_id=accepted_artifact["id"],
-        state="passed",
-        summary="数据字典覆盖清洗规则、字段契约和复现命令，已通过人工验收。",
-        checks=[
+        state="accepted",
+        summary="数据字典覆盖清洗规则、字段契约和复现命令，Leader 已确认通过。",
+        report=(
+            "### 这份产物现在能支撑什么\n\n"
+            "数据字典列出了 uid、startedAt、distance 三个字段的来源与清洗规则，"
+            "并附了复现命令。对照任务的三个验收项，都能在文中找到对应段落。\n\n"
+            "### 还没看到的部分\n\n"
+            "异常值处理只写了“按 3σ 剔除”，没有说明剔除后剩余多少条记录。"
+            "这会影响下游 T2 的指标口径。\n\n"
+            "以上判断基于文件正文，未参考提交时间。"
+        ),
+        recommendation="accept",
+        model="demo",
+        reviews=[
             {
-                "check_id": "artifact.present",
-                "kind": "presence",
-                "status": "pass",
-                "message": "已收到数据字典。",
-                "deterministic": True,
-            }
+                "criterion": "说明缺失值处理",
+                "verdict": "met",
+                "quote": "空值按用户维度前向填充，填充率记录在附录 B。",
+                "comment": "规则和记录都有，可以复现。",
+            },
+            {
+                "criterion": "字段命名与契约一致",
+                "verdict": "partial",
+                "quote": "原始字段 uid / startedAt / distance",
+                "comment": "文中声明会映射到 user_id / started_at / distance_km，但没给映射表。",
+            },
+            {
+                "criterion": "保留复现步骤",
+                "verdict": "met",
+                "quote": "python -m scripts.clean --input raw.csv",
+                "comment": "命令完整，依赖版本也写了。",
+            },
         ],
-        confidence=0.95,
     )
     repository.add_event(
         project_id=project_id,

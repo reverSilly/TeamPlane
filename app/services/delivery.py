@@ -30,8 +30,10 @@ class DeliveryService:
                         "manifest_key": task["manifest_key"],
                         "state": evidence["state"],
                         "summary": evidence["summary"],
-                        "confidence": evidence["confidence"],
-                        "checks": evidence["checks"],
+                        "recommendation": evidence.get("recommendation", ""),
+                        "report": evidence.get("report", ""),
+                        "reviews": evidence.get("reviews", []),
+                        "model": evidence.get("model", ""),
                     }
                 )
 

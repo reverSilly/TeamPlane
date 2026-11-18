@@ -6,8 +6,9 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agents.intervention import InterventionAgent
 from app.agents.replanner import Replanner
+from app.config import Settings
 from app.repository import Repository
-from app.services.evidence import EvidenceAuditor
+from app.services.evidence import EvidenceChecker
 from app.services.reconciler import Reconciler
 from app.utils import iso
 
@@ -34,7 +35,7 @@ class ReconcileWorkflow:
     def __init__(
         self,
         repository: Repository,
-        auditor: EvidenceAuditor,
+        auditor: EvidenceChecker,
         reconciler: Reconciler,
         intervention: InterventionAgent,
         replanner: Replanner,
@@ -108,7 +109,7 @@ class ReconcileWorkflow:
         }
 
     def audit_artifacts(self, state: WorkflowState) -> dict[str, Any]:
-        audits = self.auditor.audit_latest(state["project_id"])
+        audits = self.auditor.read_latest(state["project_id"])
         return {"audits": audits}
 
     def detect_risks(self, state: WorkflowState) -> dict[str, Any]:
@@ -152,11 +153,12 @@ def build_workflow(
     repository: Repository,
     artifact_dir,
     llm,
+    settings: Settings,
 ) -> ReconcileWorkflow:
     return ReconcileWorkflow(
         repository=repository,
-        auditor=EvidenceAuditor(repository, artifact_dir, llm),
-        reconciler=Reconciler(repository),
-        intervention=InterventionAgent(repository, llm),
-        replanner=Replanner(repository),
+        auditor=EvidenceChecker(repository, artifact_dir, llm, settings),
+        reconciler=Reconciler(repository, llm, settings),
+        intervention=InterventionAgent(repository, llm, settings),
+        replanner=Replanner(repository, llm, settings),
     )

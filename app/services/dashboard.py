@@ -3,12 +3,27 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
+from app.config import Settings
+from app.phases import current_phase
 from app.repository import Repository
 
 
 class DashboardService:
-    def __init__(self, repository: Repository):
+    def __init__(self, repository: Repository, settings: Settings | None = None):
         self.repo = repository
+        self.settings = settings
+
+    def phase(self) -> dict[str, Any] | None:
+        if not self.settings:
+            return None
+        phase = current_phase(self.settings)
+        return {
+            "key": phase.key,
+            "label": phase.label,
+            "milestone": phase.milestone,
+            "days_left": phase.days_left,
+            "stance": phase.stance,
+        }
 
     def leader(self, project_id: str) -> dict[str, Any]:
         project = self.repo.require_project(project_id)
@@ -57,6 +72,7 @@ class DashboardService:
         replans = self.repo.list_replans(project_id)
         return {
             "project": project,
+            "phase": self.phase(),
             "counts": self.repo.project_counts(project_id),
             "tasks": self._sort_tasks(task_cards),
             "members": member_cards,

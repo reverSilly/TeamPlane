@@ -1,5 +1,21 @@
 # Agentic Workflow
 
+> **2026-11-19 修订（v0.2）**：本文件下半部分描述的「确定性检查优先」实现已被
+> [ADR 0003](adr/0003-model-reports-human-decides.md) 取代。当前实现是：
+>
+> ```text
+> observe        ─ 拉取事实快照（任务、产物、时间、负载），不做判断
+> read_artifacts ─ 模型读产物，写报告 + 逐条意见 + recommendation
+> survey         ─ 模型巡检全量快照，产出风险；成员自报的阻塞单独作为事实
+> intervene      ─ 模型决定要不要升级给 Leader，再写该说的话
+> propose_replan ─ 模型按「代价从小到大」提可逆动作
+> finalize       ─ 记录
+> ```
+>
+> 状态语义：`received`（收到）→ `reviewed`（读过）→ `accepted` / `revise_requested`（人决定）。
+> 不再有 `passed` / `failed`。以下内容保留作为设计推演记录，不再是实现说明。
+
+
 ## 设计立场
 
 TeamPlane 使用 LangGraph 是为了**显式表达控制循环**，不是为了堆叠 Agent 数量。节点之间传递结构化状态；模型输出只作为检查或文案增强，不直接写入最终状态。

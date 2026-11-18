@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -28,6 +29,12 @@ class Settings(BaseSettings):
 
     # Timezone only affects display; storage is UTC ISO-8601.
     display_timezone: str = "Asia/Shanghai"
+
+    # Delivery milestones. These are not deadlines for rules; they are context
+    # handed to the model so the same artifact is read differently by phase.
+    proposal_due: date = date(2026, 11, 25)
+    build_due: date = date(2026, 12, 10)
+    demo_due: date = date(2026, 12, 23)
 
     def ensure_directories(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)

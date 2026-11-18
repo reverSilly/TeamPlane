@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from app.schemas import ArtifactSubmit, BlockerCreate
+from app.schemas import ArtifactSubmit, BlockerCreate, ReviewDecision
 
 router = APIRouter(prefix="/api", tags=["tasks"])
 
@@ -63,3 +63,16 @@ def report_blocker(
 @router.post("/tasks/{task_id}/accept")
 def accept_task(task_id: str, request: Request) -> dict[str, Any]:
     return ctx(request).artifacts.accept(task_id=task_id)
+
+
+@router.post("/tasks/{task_id}/review")
+def review_task(
+    task_id: str, body: ReviewDecision, request: Request
+) -> dict[str, Any]:
+    """The gate that actually closes a task: a person reads the report and decides."""
+    context = ctx(request)
+    if body.decision == "revise":
+        task = context.artifacts.request_revision(task_id=task_id, note=body.note)
+    else:
+        task = context.artifacts.accept(task_id=task_id, note=body.note)
+    return {"decision": body.decision, "task": task}

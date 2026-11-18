@@ -9,17 +9,31 @@ from app.agents.policy import (
     assert_safe_message,
     disclosure_for_member,
 )
-from app.agents.prompts import INTERVENTION_SYSTEM
+from app.agents.prompts import ESCALATION_SYSTEM, INTERVENTION_SYSTEM
+from app.config import Settings
 from app.models import RiskLevel
+from app.phases import current_phase
 from app.repository import Repository
 
 
 class InterventionAgent:
-    """Turn risks into the smallest useful, non-shaming next step."""
+    """Turn a risk into the smallest useful, non-shaming next step.
 
-    def __init__(self, repository: Repository, llm: LLMClient):
+    Two things here stay fixed on purpose, and neither is a judgement:
+
+    * a member hears about a problem before their leader does (``private first``);
+    * nobody gets publicly ranked or named in a group channel.
+
+    Those are ethical constraints, not optimisations. Everything else — whether
+    to bother the leader at all, what to actually say, which kind of help to
+    offer — is written by the model, because it depends on the person and the
+    week in a way no template can capture.
+    """
+
+    def __init__(self, repository: Repository, llm: LLMClient, settings: Settings):
         self.repo = repository
         self.llm = llm
+        self.settings = settings
 
     def run(self, project_id: str) -> list[dict[str, Any]]:
         project = self.repo.require_project(project_id)
@@ -54,8 +68,14 @@ class InterventionAgent:
             has_leader_note = any(item["audience"] == "leader" for item in history)
 
             if owner and not has_member_note and task["id"] not in notified_tasks:
-                message = self._member_message(project, task, risk, owner)
-                message = self._polish(message, audience="member")
+                message = self._compose(
+                    project=project,
+                    task=task,
+                    risk=risk,
+                    member=owner,
+                    audience="member",
+                    history=history,
+                )
                 created.append(
                     self._record(
                         project_id=project_id,
@@ -73,45 +93,176 @@ class InterventionAgent:
                 )
                 notified_tasks.add(task["id"])
 
-            needs_leader = self._leader_should_see(risk, tasks)
-            if needs_leader and not has_leader_note:
-                message = self._leader_message(project, task, risk, owner, history)
-                message = self._polish(message, audience="leader")
-                created.append(
-                    self._record(
-                        project_id=project_id,
-                        risk=risk,
-                        member_id=owner["id"] if owner else None,
-                        audience="leader",
-                        channel="leader_inbox",
-                        ladder_step=3,
-                        message=message,
-                        disclosure={
-                            "member_visible": True,
-                            "shared_with_leader": [
-                                "risk_fact",
-                                "dependency_impact",
-                                "support_already_offered",
-                                "options",
-                            ],
-                            "private_content_shared": False,
-                            "reason": "风险已影响关键路径或整体交付，需要 Leader 做范围/资源决策。",
-                            "policy": "no public ranking; member sees this summary",
-                        },
-                    )
+            if has_leader_note:
+                continue
+            escalate, reason = self._escalation(project, risk, task, owner, history)
+            if not escalate:
+                continue
+            message = self._compose(
+                project=project,
+                task=task,
+                risk=risk,
+                member=owner,
+                audience="leader",
+                history=history,
+                reason=reason,
+            )
+            created.append(
+                self._record(
+                    project_id=project_id,
+                    risk=risk,
+                    member_id=owner["id"] if owner else None,
+                    audience="leader",
+                    channel="leader_inbox",
+                    ladder_step=3,
+                    message=message,
+                    disclosure={
+                        "member_visible": True,
+                        "shared_with_leader": [
+                            "risk_fact",
+                            "dependency_impact",
+                            "support_already_offered",
+                            "options",
+                        ],
+                        "private_content_shared": False,
+                        "reason": reason,
+                        "policy": "no public ranking; member sees this summary",
+                    },
                 )
+            )
         return created
 
-    def _leader_should_see(self, risk: dict[str, Any], tasks: dict[str, dict[str, Any]]) -> bool:
-        if risk["level"] == RiskLevel.CRITICAL.value:
-            return True
-        task = tasks.get(risk["task_id"]) if risk["task_id"] else None
-        if not task:
-            return False
-        key = task.get("manifest_key")
-        has_downstream = any(key in other.get("dependencies", []) for other in tasks.values())
-        return bool(has_downstream and risk["level"] == RiskLevel.HIGH.value)
+    # --------------------------------------------------------------- deciding
+    def _escalation(
+        self,
+        project: dict[str, Any],
+        risk: dict[str, Any],
+        task: dict[str, Any] | None,
+        owner: dict[str, Any] | None,
+        history: list[dict[str, Any]],
+    ) -> tuple[bool, str]:
+        """Ask the model whether this is worth the leader's attention."""
+        if not self.llm.enabled:
+            # No model: only the loudest signal goes up. Silence is the safer error.
+            return risk["level"] == RiskLevel.CRITICAL.value, "未配置模型，只升级 critical"
 
+        phase = current_phase(self.settings)
+        payload = self.llm.json(
+            system=ESCALATION_SYSTEM,
+            user=(
+                f"{phase.briefing()}\n\n"
+                f"## 这件事\n"
+                f"任务：{task['title'] if task else '项目整体'}\n"
+                f"负责人：{owner['name'] if owner else '未分配'}\n"
+                f"风险等级（初步）：{risk['level']}\n"
+                f"情况：{risk['summary']}\n"
+                f"可选动作：{', '.join(item['id'] for item in risk.get('options', []))}\n"
+                f"已经私下联系过成员：{'是' if history else '否'}\n"
+            ),
+            schema_hint={"escalate": "true|false", "reason": "string，60 字以内"},
+        )
+        if not payload or "escalate" not in payload:
+            return risk["level"] == RiskLevel.CRITICAL.value, "模型未返回判断，按最保守规则处理"
+        return bool(payload.get("escalate")), str(payload.get("reason", ""))[:200]
+
+    # -------------------------------------------------------------- composing
+    def _compose(
+        self,
+        *,
+        project: dict[str, Any],
+        task: dict[str, Any] | None,
+        risk: dict[str, Any],
+        member: dict[str, Any] | None,
+        audience: str,
+        history: list[dict[str, Any]],
+        reason: str = "",
+    ) -> str:
+        if self.llm.enabled:
+            message = self._write(project, task, risk, member, audience, history, reason)
+            if message:
+                try:
+                    assert_safe_message(message)
+                    return message
+                except ValueError:
+                    pass
+        return self._fallback(task, risk, member, audience, history)
+
+    def _write(
+        self,
+        project: dict[str, Any],
+        task: dict[str, Any] | None,
+        risk: dict[str, Any],
+        member: dict[str, Any] | None,
+        audience: str,
+        history: list[dict[str, Any]],
+        reason: str,
+    ) -> str | None:
+        phase = current_phase(self.settings)
+        evidence = self.repo.latest_evidence(task["id"]) if task else None
+        report = (evidence or {}).get("report", "")
+
+        if audience == "member":
+            instruction = (
+                f"给 {member['name'] if member else '这位成员'} 写一段话，不要写成通知。\n"
+                f"开头先说你能帮他做什么，不要提“系统检测到”。\n"
+                f"如果他其实已经在推进，这段话要让他觉得被理解而不是被怀疑。\n"
+                f"必须保留一句意思为“这不代表你没有投入”的话。\n"
+                f"结尾提一个很小的、具体的时间点或动作，让他容易答应。\n"
+                f"180 字以内，只用中文。"
+            )
+        else:
+            instruction = (
+                "给 Leader 写一段风险摘要，他要在 30 秒内决定要不要动计划。\n"
+                "结构：事实 → 影响 → 已经做了什么 → 可选项 → 你建议的下一步。\n"
+                "不要评价成员，不要写“某某不靠谱”。\n"
+                "如果他其实不需要现在决定，就直说“可以先观察”。\n"
+                f"升级理由：{reason or '（未提供）'}\n"
+                "200 字以内，只用中文。"
+            )
+
+        return self.llm.text(
+            system=f"{INTERVENTION_SYSTEM}\n\n{phase.briefing()}",
+            user=(
+                f"## 上下文\n"
+                f"任务：{task['title'] if task else '项目整体'}\n"
+                f"任务状态：{task['status'] if task else '—'}\n"
+                f"风险：{risk['summary']}\n"
+                f"审读意见：{report[:1200] or '（还没有审读意见）'}\n"
+                f"可选动作：{', '.join(item['label'] for item in risk.get('options', []))}\n"
+                f"已经联系过：{'是' if history else '否'}\n\n"
+                f"## 你要写的\n{instruction}"
+            ),
+        )
+
+    # --------------------------------------------------------------- fallback
+    def _fallback(
+        self,
+        task: dict[str, Any] | None,
+        risk: dict[str, Any],
+        member: dict[str, Any] | None,
+        audience: str,
+        history: list[dict[str, Any]],
+    ) -> str:
+        """Used only when no model is configured. Plain, honest, no diagnosis."""
+        options = "；".join(option["label"] for option in risk.get("options", [])[:3])
+        if audience == "member":
+            return (
+                f"{member['name'] if member else '你好'}，「{task['title'] if task else '这个任务'}」"
+                f"这边有一个信号想跟你确认一下：{risk['summary']}\n\n"
+                "这不代表你没有投入。如果你现在只有草稿、样例或半成品，也可以先放进来，"
+                "我先帮你看看格式和缺什么，不会当成最终成果。\n\n"
+                f"我能先做的是：{options}。你希望什么时候一起看一次？"
+            )
+        return (
+            f"【风险摘要】{task['title'] if task else '项目整体'}\n"
+            f"事实：{risk['summary']}\n"
+            f"已做：{'此前已私下联系成员' if history else '准备先私下联系成员'}，"
+            "未在群内点名，未推断个人态度。\n"
+            f"可选：{options}。\n"
+            "建议：先等成员回应并约一个最小检查点；需要你决定的是要不要现在启动备选方案。"
+        )
+
+    # ---------------------------------------------------------------- writing
     def _record(
         self,
         *,
@@ -148,76 +299,6 @@ class InterventionAgent:
             },
         )
         return intervention
-
-    def _member_message(
-        self, project: dict[str, Any], task: dict[str, Any], risk: dict[str, Any], member
-    ) -> str:
-        next_step = self._next_step(risk["kind"])
-        return (
-            f"{member['name']}，我在检查「{task['title']}」时看到了一个需要确认的信号："
-            f"{risk['summary']}\n\n"
-            f"这不代表你没有投入。为了让你更容易推进，我可以先帮你{next_step}。"
-            f"如果现在只有草稿、样例数据或半成品，也可以先放进任务工作区，"
-            f"我会先做格式检查，不会直接当作最终成果。\n\n"
-            f"你更希望在哪个时间点一起看一次？也可以直接告诉我目前卡在哪里。"
-        )
-
-    def _leader_message(
-        self,
-        project: dict[str, Any],
-        task: dict[str, Any] | None,
-        risk: dict[str, Any],
-        owner,
-        history: list[dict[str, Any]],
-    ) -> str:
-        title = task["title"] if task else "项目整体"
-        owner_text = f"负责人：{owner['name']}。" if owner else ""
-        offered = "已私信提供最小样例/格式检查帮助" if history else "本轮将先私信提供帮助"
-        options = "；".join(option["label"] for option in risk.get("options", [])[:3])
-        return (
-            f"【风险摘要】{title}\n"
-            f"事实：{risk['summary']}\n"
-            f"{owner_text}影响：该任务位于当前交付路径上，若继续无有效产物，"
-            f"下游集成或最终提交会被推迟。\n"
-            f"已做：{offered}，未在群内公开点名，也未推断个人态度。\n"
-            f"可选：{options}。\n"
-            f"建议：先等待成员回应并提供一个最小检查点；若在下一个检查点仍无产物，"
-            f"再批准拆分或范围调整。需要你决定是否现在启动备选方案。"
-        )
-
-    def _next_step(self, kind: str) -> str:
-        mapping = {
-            "no_evidence": "生成一个最小可交付模板，或把你现有的草稿整理成可检查的格式",
-            "evidence_failed": "定位未通过的检查项，并给出一个最小修复示例",
-            "upstream_block": "检查上游接口字段，并生成一份 Mock 数据让下游先并行",
-            "overdue": "把剩余工作拆成今天能完成的最小一步",
-            "blocked": "一起定位阻塞点，并给出两套可选解决路径",
-            "workload": "重排优先级，先完成对下游最关键的 20%",
-        }
-        return mapping.get(kind, "把下一步缩小到一个可在今天验证的动作")
-
-    def _polish(self, message: str, *, audience: str) -> str:
-        """Optional model polish, constrained by the same hard policy."""
-
-        if not self.llm.enabled:
-            return message
-        polished = self.llm.text(
-            system=INTERVENTION_SYSTEM,
-            user=(
-                f"受众：{audience}。请在不改变事实、不增加承诺、不指责个人的前提下，"
-                f"把下面的话压缩到 180 字以内，并保留一个具体下一步：\n\n{message}"
-            ),
-        )
-        if not polished:
-            return message
-        try:
-            assert_safe_message(polished)
-        except ValueError:
-            return message
-        # Do not allow a model rewrite to silently drop the evidence caveat.
-        if audience == "member" and "不代表" not in polished:
-            return message
-        return polished
 
 
 def task_impact_summary(task: dict[str, Any], tasks: list[dict[str, Any]]) -> str:

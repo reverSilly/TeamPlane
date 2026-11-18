@@ -191,10 +191,7 @@ def decide_replan(
 ) -> dict[str, Any]:
     context = ctx(request)
     proposal = context.repo.require_replan(proposal_id)
-    from app.agents.replanner import Replanner
-
-    replanner = Replanner(context.repo)
-    return replanner.decide(proposal["project_id"], proposal_id, body.accepted)
+    return context.replanner.decide(proposal["project_id"], proposal_id, body.accepted)
 
 
 @router.get("/projects/{project_id}/delivery.zip")

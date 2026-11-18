@@ -92,13 +92,18 @@ class ArtifactService:
         )
         return event
 
-    def accept(self, *, task_id: str, actor: str = "human:leader") -> dict[str, Any]:
+    def accept(
+        self, *, task_id: str, actor: str = "human:leader", note: str = ""
+    ) -> dict[str, Any]:
+        """Record that a person accepted this work.
+
+        The checker only writes reports. This is the one place where work becomes
+        accepted, and it is always a human call.
+        """
         task = self.repo.require_task(task_id)
         evidence = self.repo.latest_evidence(task_id)
-        if not evidence:
-            raise ValueError("cannot accept a task without an evidence record")
-        if evidence["state"] == "failed":
-            raise ValueError("latest evidence failed; ask for a revision before accepting")
+        if evidence:
+            self.repo.set_evidence_state(evidence["id"], "accepted")
         task = self.repo.update_task(task_id, status=TaskStatus.ACCEPTED.value)
         for risk in self.repo.list_risks(task["project_id"], status="open"):
             if risk["task_id"] == task_id:
@@ -107,7 +112,29 @@ class ArtifactService:
             project_id=task["project_id"],
             event_type="task.accepted",
             actor=actor,
-            payload={"task_id": task_id, "evidence_id": evidence["id"]},
+            payload={
+                "task_id": task_id,
+                "evidence_id": evidence["id"] if evidence else None,
+                "note": note,
+            },
+        )
+        return task
+
+    def request_revision(
+        self, *, task_id: str, note: str = "", actor: str = "human:leader"
+    ) -> dict[str, Any]:
+        """Send work back. This is also a human call, never the model's."""
+        task = self.repo.require_task(task_id)
+        evidence = self.repo.latest_evidence(task_id)
+        if not evidence:
+            raise ValueError("no evidence has been read yet, nothing to send back")
+        self.repo.set_evidence_state(evidence["id"], "revise_requested")
+        task = self.repo.update_task(task_id, status=TaskStatus.NEEDS_REVISION.value)
+        self.repo.add_event(
+            project_id=task["project_id"],
+            event_type="task.revision_requested",
+            actor=actor,
+            payload={"task_id": task_id, "note": note},
         )
         return task
 

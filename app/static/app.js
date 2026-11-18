@@ -18,13 +18,40 @@ const TASK_LABELS = {
 };
 
 const EVIDENCE_LABELS = {
-  missing: "未收到证据",
-  received: "已收到",
-  needs_review: "需要人工复核",
-  passed: "检查通过",
-  failed: "检查未通过",
+  missing: "尚未提交",
+  received: "已收到，未读",
+  reviewed: "已有审读意见",
+  accepted: "已确认",
+  revise_requested: "已退回修改",
   blocked: "已阻塞",
 };
+
+const VERDICT_LABELS = {
+  met: "能看到证据",
+  partial: "部分看到",
+  not_met: "没看到",
+  unclear: "说不清",
+};
+
+function renderReviews(evidence) {
+  if (!evidence) return "";
+  const reviews = evidence.reviews || [];
+  const report = evidence.report
+    ? `<div class="audit-report">${esc(evidence.report).replace(/\n/g, "<br>")}</div>`
+    : "";
+  const rows = reviews
+    .map(
+      (review) =>
+        `<div class="audit-check ${esc(review.verdict)}">
+          <strong>${esc(review.criterion)}</strong>
+          <span class="verdict">${esc(VERDICT_LABELS[review.verdict] || review.verdict)}</span>
+          <div>${esc(review.comment || "")}</div>
+          ${review.quote ? `<blockquote>${esc(review.quote)}</blockquote>` : ""}
+        </div>`
+    )
+    .join("");
+  return `${report}${rows ? `<div class="audit-checks">${rows}</div>` : ""}`;
+}
 
 const PROJECT_LABELS = {
   draft: "草稿",
@@ -42,7 +69,7 @@ const EVENT_LABELS = {
   "assignment.proposed": "分工方案已生成",
   "assignment.approved": "分工已下发",
   "artifact.received": "收到新产物",
-  "evidence.audited": "产物审计完成",
+  "evidence.reported": "审读报告已生成",
   "risk.detected": "发现风险",
   "risk.resolved": "风险已解除",
   "intervention.created": "已生成沟通动作",
@@ -173,7 +200,9 @@ function bindEvents() {
     } else if (action === "report-blocker") {
       openBlocker(button.dataset.taskId, button.dataset.memberId);
     } else if (action === "accept-task") {
-      await acceptTask(button.dataset.taskId);
+      await decideTask(button.dataset.taskId, "accept");
+    } else if (action === "revise-task") {
+      await decideTask(button.dataset.taskId, "revise");
     } else if (action === "decide-replan") {
       await decideReplan(button.dataset.replanId, button.dataset.accepted === "true");
     }
@@ -233,6 +262,10 @@ function renderMemberHeader(project) {
   $("#project-deadline").textContent = fmtDate(project.deadline);
   $("#risk-meta-label").textContent = "数据范围";
   $("#risk-count").textContent = "仅自己";
+  if (state.leader?.phase) {
+    $("#phase-label").textContent =
+      `${state.leader.phase.label.split("（")[0]} · ${state.leader.phase.days_left}天`;
+  }
 }
 
 function renderHeader(data) {
@@ -246,6 +279,11 @@ function renderHeader(data) {
   $("#project-deadline").textContent = fmtDate(project.deadline);
   $("#risk-meta-label").textContent = "开放风险";
   $("#risk-count").textContent = data.counts.open_risks;
+  if (data.phase) {
+    $("#phase-label").textContent =
+      `${data.phase.label.split("（")[0]} · 剩 ${data.phase.days_left} 天`;
+    $("#phase-label").title = data.phase.stance;
+  }
   $("#pending-count").textContent = data.pending_replans + data.counts.open_risks;
   $("#task-summary").textContent = `${data.counts.tasks} tasks / ${data.counts.accepted} accepted`;
 }
@@ -309,7 +347,7 @@ function taskCard(task) {
     .map((item) => item.title);
   const risk = task.top_risk;
   const canAccept =
-    task.status === "evidence_received" && evidenceState !== "failed" && evidenceState !== "missing";
+    task.status === "evidence_received" && Boolean(evidence);
 
   return `
     <article class="task-card status-${esc(task.status)}">
@@ -330,7 +368,7 @@ function taskCard(task) {
       <div class="evidence-line">
         <div class="evidence-state ${esc(evidenceState)}">
           <span>${esc(EVIDENCE_LABELS[evidenceState] || evidenceState)}</span>
-          <span>${evidence ? `${evidence.checks.length} checks` : "—"}</span>
+          <span>${evidence && evidence.reviews ? `${evidence.reviews.length} 条意见` : "—"}</span>
         </div>
         <div class="evidence-summary">${esc(
           evidence?.summary ||
@@ -339,21 +377,17 @@ function taskCard(task) {
               : "尚未收到可审计产物。缺失证据不代表没有投入。")
         )}</div>
         ${
-          evidence?.checks?.length
-            ? `<details class="audit-details"><summary>查看 ${evidence.checks.length} 项检查</summary>
-                <div class="audit-checks">${evidence.checks
-                  .map(
-                    (check) =>
-                      `<div class="audit-check ${esc(check.status)}">${esc(check.message)}</div>`
-                  )
-                  .join("")}</div></details>`
+          evidence?.report || evidence?.reviews?.length
+            ? `<details class="audit-details"><summary>查看审读报告</summary>
+                ${renderReviews(evidence)}</details>`
             : ""
         }
       </div>
       <div class="task-actions">
         ${
           canAccept
-            ? `<button class="button subtle tiny" data-action="accept-task" data-task-id="${esc(task.id)}">人工验收</button>`
+            ? `<button class="button subtle tiny" data-action="accept-task" data-task-id="${esc(task.id)}">确认通过</button>
+               <button class="button subtle tiny" data-action="revise-task" data-task-id="${esc(task.id)}">退回修改</button>`
             : ""
         }
         <span class="status-label">DUE ${esc(fmtDate(task.due_at))}</span>
@@ -565,14 +599,9 @@ function memberTaskCard(task, memberId) {
         }
         ${
           evidence
-            ? `<details class="audit-details"><summary>审计反馈：${esc(
+            ? `<details class="audit-details"><summary>审读意见：${esc(
                 EVIDENCE_LABELS[evidenceState] || evidenceState
-              )}</summary><div class="audit-checks">${evidence.checks
-                .map(
-                  (check) =>
-                    `<div class="audit-check ${esc(check.status)}">${esc(check.message)}</div>`
-                )
-                .join("")}</div></details>`
+              )}</summary>${renderReviews(evidence)}</details>`
             : ""
         }
       </div>
@@ -658,11 +687,17 @@ async function submitBlocker(event) {
   }
 }
 
-async function acceptTask(taskId) {
+async function decideTask(taskId, decision) {
+  const prompt = decision === "revise" ? "退回原因（可留空，会记进事件日志）" : "确认备注（可留空）";
+  const note = window.prompt(prompt, "") ?? "";
   try {
-    await api(`/api/tasks/${taskId}/accept`, { method: "POST" });
-    toast("任务已人工验收");
+    await api(`/api/tasks/${taskId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ decision, note }),
+    });
+    toast(decision === "revise" ? "已退回，等成员改完再读一次" : "已确认通过");
     await loadLeader();
+    if (state.member) await loadMember();
   } catch (error) {
     toast(error.message);
   }

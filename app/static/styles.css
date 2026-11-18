@@ -189,9 +189,10 @@ main { width: min(1420px, calc(100% - 48px)); margin: 0 auto; flex: 1; }
 .tag.dep { background: #f2f4f0; }
 .evidence-line { border-top: 1px dashed var(--line); padding-top: 9px; margin-top: 9px; }
 .evidence-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; font-weight: 750; text-transform: uppercase; letter-spacing: 0.06em; }
-.evidence-state.passed { color: var(--pass); }
-.evidence-state.failed { color: var(--danger); }
-.evidence-state.needs_review { color: var(--warn); }
+.evidence-state.accepted { color: var(--pass); }
+.evidence-state.reviewed { color: var(--warn); }
+.evidence-state.revise_requested { color: var(--danger); }
+.evidence-state.received { color: var(--muted); }
 .evidence-state.missing { color: var(--muted); }
 .evidence-summary { color: var(--muted); font-size: 10px; margin-top: 5px; line-height: 1.45; }
 .task-actions { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 10px; }
@@ -200,6 +201,14 @@ details.audit-details summary { cursor: pointer; color: var(--muted); font-size:
 .audit-checks { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
 .audit-check { font-size: 8px; padding: 5px 6px; border-radius: 5px; background: var(--card-soft); color: var(--ink-soft); }
 .audit-check.fail { background: var(--danger-soft); color: var(--danger); }
+.audit-report { font-size: 11px; line-height: 1.75; color: var(--ink-soft); margin: 6px 0 8px; }
+.audit-check strong { font-weight: 700; color: var(--ink); }
+.audit-check .verdict { font-size: 9px; margin-left: 6px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.audit-check blockquote { margin: 5px 0 0; padding-left: 8px; border-left: 2px solid var(--line); color: var(--muted); font-size: 10px; }
+.audit-check.not_met { border-left: 2px solid var(--danger); }
+.audit-check.partial { border-left: 2px solid var(--warn); }
+.audit-check.met { border-left: 2px solid var(--pass); }
+.audit-check.unclear { border-left: 2px solid var(--line); }
 .audit-check.unknown { background: var(--warn-soft); color: var(--warn); }
 
 .count-badge { min-width: 27px; height: 27px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--dark); color: var(--lime); font-family: var(--mono); font-size: 10px; }

@@ -6,6 +6,7 @@ from app.agents.compiler import ProjectCompiler
 from app.agents.graph import ReconcileWorkflow, build_workflow
 from app.agents.llm import LLMClient
 from app.agents.planner import AssignmentPlanner
+from app.agents.replanner import Replanner
 from app.config import Settings
 from app.db import Database
 from app.repository import Repository
@@ -23,6 +24,7 @@ class AppContext:
     llm: LLMClient
     compiler: ProjectCompiler
     planner: AssignmentPlanner
+    replanner: Replanner
     workflow: ReconcileWorkflow
     artifacts: ArtifactService
     dashboard: DashboardService
@@ -35,15 +37,16 @@ def build_context(settings: Settings) -> AppContext:
     database.initialize()
     repo = Repository(database)
     llm = LLMClient(settings)
-    dashboard = DashboardService(repo)
+    dashboard = DashboardService(repo, settings)
     return AppContext(
         settings=settings,
         database=database,
         repo=repo,
         llm=llm,
         compiler=ProjectCompiler(repo, llm),
-        planner=AssignmentPlanner(repo),
-        workflow=build_workflow(repo, settings.artifact_dir, llm),
+        planner=AssignmentPlanner(repo, llm, settings),
+        replanner=Replanner(repo, llm, settings),
+        workflow=build_workflow(repo, settings.artifact_dir, llm, settings),
         artifacts=ArtifactService(repo, settings.artifact_dir),
         dashboard=dashboard,
         delivery=DeliveryService(repo),

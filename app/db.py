@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS evidence_records (
     summary TEXT NOT NULL,
     checks_json TEXT NOT NULL DEFAULT '[]',
     confidence REAL NOT NULL DEFAULT 0.0,
+    report TEXT NOT NULL DEFAULT '',
+    recommendation TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    reviews_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 
@@ -162,3 +166,20 @@ class Database:
     def initialize(self) -> None:
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            self._migrate(connection)
+
+    @staticmethod
+    def _migrate(connection: sqlite3.Connection) -> None:
+        """Add columns introduced after the first schema, without losing data."""
+        added = {
+            "report": "TEXT NOT NULL DEFAULT ''",
+            "recommendation": "TEXT NOT NULL DEFAULT ''",
+            "model": "TEXT NOT NULL DEFAULT ''",
+            "reviews_json": "TEXT NOT NULL DEFAULT '[]'",
+        }
+        existing = {
+            row[1] for row in connection.execute("PRAGMA table_info(evidence_records)")
+        }
+        for name, ddl in added.items():
+            if name not in existing:
+                connection.execute(f"ALTER TABLE evidence_records ADD COLUMN {name} {ddl}")

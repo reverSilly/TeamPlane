@@ -320,16 +320,18 @@ class Repository:
         artifact_id: str,
         state: str,
         summary: str,
-        checks: list[dict[str, Any]],
-        confidence: float,
+        report: str = "",
+        recommendation: str = "",
+        model: str = "",
+        reviews: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         evidence_id = new_id("evd")
         self._write(
             """
             INSERT INTO evidence_records
               (id, project_id, task_id, artifact_id, state, summary, checks_json,
-               confidence, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               confidence, report, recommendation, model, reviews_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, '[]', 0.0, ?, ?, ?, ?, ?)
             """,
             (
                 evidence_id,
@@ -338,8 +340,10 @@ class Repository:
                 artifact_id,
                 state,
                 summary,
-                dumps(checks),
-                confidence,
+                report,
+                recommendation,
+                model,
+                dumps(reviews or []),
                 iso(),
             ),
         )
@@ -364,6 +368,12 @@ class Repository:
             "SELECT * FROM evidence_records WHERE project_id = ? ORDER BY created_at DESC",
             (project_id,),
         )
+
+    def set_evidence_state(self, evidence_id: str, state: str) -> dict[str, Any]:
+        self._write(
+            "UPDATE evidence_records SET state = ? WHERE id = ?", (state, evidence_id)
+        )
+        return self._one("SELECT * FROM evidence_records WHERE id = ?", (evidence_id,))
 
     # ------------------------------------------------------------------ risks
     def add_risk(
