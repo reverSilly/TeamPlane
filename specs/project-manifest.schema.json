@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teamplane.dev/schemas/project-manifest.schema.json",
+  "title": "TeamPlane Project Manifest",
+  "description": "Declarative desired state for a human-agent team project.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "title", "deadline", "tasks"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "0.1" },
+    "title": { "type": "string", "minLength": 1 },
+    "course": { "type": "string" },
+    "summary": { "type": "string" },
+    "deadline": { "type": "string", "format": "date-time" },
+    "requirements": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/requirement" }
+    },
+    "contracts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/contract" }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/task" }
+    },
+    "deliverables": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/deliverable" }
+    },
+    "communication": { "$ref": "#/$defs/communication" }
+  },
+  "$defs": {
+    "requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "source_ref": { "type": "string" },
+        "weight": { "type": "number", "minimum": 0 },
+        "must_pass": { "type": "boolean", "default": true }
+      }
+    },
+    "contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "producer_task"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "producer_task": { "type": "string" },
+        "consumer_tasks": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "format": { "type": "string", "default": "json" },
+        "required_fields": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "deliverable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "artifact_kind": {
+          "type": "string",
+          "enum": ["document", "data", "code", "archive", "image", "link", "retrospective"]
+        },
+        "required": { "type": "boolean", "default": true }
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "description"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$" },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "depends_on": {
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true
+        },
+        "required_skills": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "estimated_hours": { "type": "number", "exclusiveMinimum": 0, "default": 4 },
+        "due_at": { "type": ["string", "null"], "format": "date-time" },
+        "evidence_due_at": { "type": ["string", "null"], "format": "date-time" },
+        "deliverables": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/deliverable" }
+        },
+        "acceptance_checks": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "output_contract_id": { "type": ["string", "null"] }
+      }
+    },
+    "communication": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "private_first": { "type": "boolean", "default": true },
+        "no_public_ranking": { "type": "boolean", "default": true },
+        "member_can_see_shared_summary": { "type": "boolean", "default": true },
+        "leader_escalation_requires_dependency_impact": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}

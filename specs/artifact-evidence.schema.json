@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teamplane.dev/schemas/artifact-evidence.schema.json",
+  "title": "TeamPlane Artifact and Evidence",
+  "description": "A versioned artifact plus the checks that support an evidence conclusion.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["artifact", "evidence"],
+  "properties": {
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "project_id", "task_id", "member_id", "filename", "sha256", "version", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "project_id": { "type": "string" },
+        "task_id": { "type": "string" },
+        "member_id": { "type": "string" },
+        "filename": { "type": "string" },
+        "kind": {
+          "type": "string",
+          "enum": ["document", "data", "code", "archive", "image", "link", "retrospective"]
+        },
+        "content_path": { "type": ["string", "null"] },
+        "external_uri": { "type": ["string", "null"], "format": "uri" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "version": { "type": "integer", "minimum": 1 },
+        "metadata": { "type": "object" },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "summary", "checks", "confidence"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": ["missing", "received", "needs_review", "passed", "failed", "blocked"]
+        },
+        "summary": { "type": "string" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rubric_version": { "type": "string" },
+        "checks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/check" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check_id", "kind", "status", "message", "deterministic"],
+      "properties": {
+        "check_id": { "type": "string" },
+        "kind": {
+          "type": "string",
+          "enum": ["presence", "content", "contract", "dependency", "qualitative", "human"]
+        },
+        "status": { "type": "string", "enum": ["pass", "fail", "unknown"] },
+        "message": { "type": "string" },
+        "deterministic": { "type": "boolean" },
+        "source_ref": { "type": ["string", "null"] },
+        "details": { "type": "object" }
+      }
+    }
+  }
+}

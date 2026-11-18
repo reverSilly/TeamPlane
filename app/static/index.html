@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="TeamPlane — 面向人机混合团队的声明式协作控制平面" />
+  <title>TeamPlane · 让证据说话，不监视人</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="TeamPlane home">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="brand-copy">
+          <strong>TeamPlane</strong>
+          <small>Evidence, not surveillance.</small>
+        </span>
+      </a>
+      <nav class="view-switch" aria-label="View switch">
+        <button class="view-tab is-active" data-view="leader">Leader 工作台</button>
+        <button class="view-tab" data-view="member">成员视图</button>
+      </nav>
+      <div class="top-actions">
+        <a class="button ghost" id="download-link" href="#" download>下载交付包</a>
+        <button class="button primary" id="run-cycle">
+          <span class="button-dot"></span>运行 Agent 调谐
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <section class="project-hero">
+        <div>
+          <p class="eyebrow">DECLARATIVE TEAM CONTROL PLANE</p>
+          <h1 id="project-title">正在加载项目…</h1>
+          <p class="hero-sub" id="project-sub">以可审计产物替代口头进度，把沟通摩擦交给系统。</p>
+        </div>
+        <div class="hero-meta">
+          <div class="meta-block">
+            <span>项目状态</span>
+            <strong id="project-status" class="status-pill">—</strong>
+          </div>
+          <div class="meta-block">
+            <span>最终截止</span>
+            <strong id="project-deadline">—</strong>
+          </div>
+          <div class="meta-block">
+            <span id="risk-meta-label">开放风险</span>
+            <strong id="risk-count">—</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="principle-strip" aria-label="Product principle">
+        <span class="principle-index">01</span>
+        <p><strong>没有检测到证据，不等于这个人没有工作。</strong>TeamPlane 只陈述可验证的产物状态，不推断态度，不生成个人排名。</p>
+        <span class="principle-tag">private-first</span>
+      </section>
+
+      <div id="leader-view" class="view-panel">
+        <section class="workspace-grid">
+          <div class="panel dag-panel">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">PROJECT MANIFEST → DAG</p>
+                <h2>任务与证据状态</h2>
+              </div>
+              <div class="legend">
+                <span><i class="dot pass"></i>已验收</span>
+                <span><i class="dot review"></i>待验收</span>
+                <span><i class="dot fail"></i>需修订</span>
+              </div>
+            </div>
+            <div class="dag-scroll">
+              <div id="task-dag" class="dag-grid" aria-live="polite"></div>
+            </div>
+            <div class="panel-foot">
+              <span>依赖关系由 Manifest 编译，成员不是可被自动替换的 Pod。</span>
+              <span id="task-summary" class="mono"></span>
+            </div>
+          </div>
+
+          <aside class="side-stack">
+            <section class="panel inbox-panel">
+              <div class="panel-head compact">
+                <div>
+                  <p class="eyebrow">LEADER INBOX</p>
+                  <h2>需要你决定</h2>
+                </div>
+                <span class="count-badge" id="pending-count">0</span>
+              </div>
+              <div id="risk-list" class="risk-list"></div>
+            </section>
+
+            <section class="panel member-panel">
+              <div class="panel-head compact">
+                <div>
+                  <p class="eyebrow">TASK-FIT PROFILES</p>
+                  <h2>成员负载</h2>
+                </div>
+              </div>
+              <div id="member-list" class="member-list"></div>
+            </section>
+          </aside>
+        </section>
+
+        <section class="lower-grid">
+          <div class="panel activity-panel">
+            <div class="panel-head compact">
+              <div>
+                <p class="eyebrow">RECONCILIATION LOG</p>
+                <h2>Agent 活动</h2>
+              </div>
+              <span class="tiny-label">事件驱动 · 可追溯</span>
+            </div>
+            <div id="event-list" class="timeline"></div>
+          </div>
+
+          <div class="panel copilot-panel">
+            <div class="panel-head compact">
+              <div>
+                <p class="eyebrow">LEADER COPILOT</p>
+                <h2>基于事实的参谋</h2>
+              </div>
+              <span class="mode-chip" id="leader-copilot-mode">rules</span>
+            </div>
+            <div id="leader-copilot-output" class="copilot-output">
+              我可以基于当前任务、证据状态和风险，给出下一步决策选项。不会推断谁“不努力”。
+            </div>
+            <form class="copilot-form" id="leader-copilot-form">
+              <input id="leader-copilot-input" placeholder="例如：现在最该处理什么？" autocomplete="off" />
+              <button class="button dark" type="submit">询问</button>
+            </form>
+          </div>
+        </section>
+
+        <section class="panel replan-panel">
+          <div class="panel-head compact">
+            <div>
+              <p class="eyebrow">REPLAN PROPOSALS</p>
+              <h2>备选方案</h2>
+            </div>
+            <span class="tiny-label">任何人员调整都需确认</span>
+          </div>
+          <div id="replan-list" class="replan-list"></div>
+        </section>
+      </div>
+
+      <div id="member-view" class="view-panel is-hidden">
+        <div class="member-toolbar">
+          <div>
+            <p class="eyebrow">MEMBER WORKSPACE</p>
+            <h2>你的任务，不多也不少</h2>
+          </div>
+          <label class="select-wrap">
+            <span>当前成员</span>
+            <select id="member-select"></select>
+          </label>
+        </div>
+        <div class="member-grid">
+          <section class="member-main">
+            <div id="member-task-list" class="member-task-list"></div>
+            <div class="panel copilot-panel member-copilot">
+              <div class="panel-head compact">
+                <div>
+                  <p class="eyebrow">MEMBER COPILOT</p>
+                  <h2>把下一步缩小</h2>
+                </div>
+                <span class="mode-chip" id="member-copilot-mode">rules</span>
+              </div>
+              <div id="member-copilot-output" class="copilot-output">
+                只需要上传一个最小可检查产物。我可以先做格式与验收项检查。
+              </div>
+              <form class="copilot-form" id="member-copilot-form">
+                <input id="member-copilot-input" placeholder="例如：我现在只有半成品，怎么办？" autocomplete="off" />
+                <button class="button dark" type="submit">询问</button>
+              </form>
+            </div>
+          </section>
+          <aside class="member-aside">
+            <section class="panel disclosure-panel">
+              <p class="eyebrow">TRANSPARENCY</p>
+              <h2>Leader 能看到什么</h2>
+              <div id="transparency-list"></div>
+            </section>
+            <section class="panel notice-panel">
+              <p class="eyebrow">YOUR NOTICES</p>
+              <h2>与你有关的提醒</h2>
+              <div id="member-notices"></div>
+            </section>
+            <section class="panel evidence-guide">
+              <p class="eyebrow">EVIDENCE, NOT CHECK-INS</p>
+              <p>不需要填写“完成 80%”。上传代码、数据、草稿、决策记录或截图；系统会说明哪些验收项已覆盖，哪些还无法判断。</p>
+            </section>
+          </aside>
+        </div>
+      </div>
+    </main>
+
+    <footer>
+      <span>TeamPlane v0.1 · 人机混合团队控制平面</span>
+      <span>K8s 调度的是任务，不是人。</span>
+    </footer>
+  </div>
+
+  <dialog id="artifact-dialog" class="modal">
+    <form method="dialog" id="artifact-form">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">SUBMIT EVIDENCE</p>
+          <h2 id="artifact-title">提交中间产物</h2>
+        </div>
+        <button type="button" class="icon-button" id="artifact-close" aria-label="关闭">×</button>
+      </div>
+      <input type="hidden" id="artifact-task-id" />
+      <input type="hidden" id="artifact-member-id" />
+      <label>
+        <span>文件名</span>
+        <input id="artifact-filename" value="progress.md" required />
+      </label>
+      <label>
+        <span>产物内容</span>
+        <textarea id="artifact-content" rows="10" placeholder="粘贴草稿、JSON、代码或实验记录…" required></textarea>
+      </label>
+      <label>
+        <span>类型</span>
+        <select id="artifact-kind">
+          <option value="document">document</option>
+          <option value="data">data</option>
+          <option value="code">code</option>
+          <option value="retrospective">retrospective</option>
+        </select>
+      </label>
+      <p class="modal-hint">提交后会自动运行一次审计。审计失败只表示需要修订，不构成对人的评价。</p>
+      <div class="modal-actions">
+        <button type="button" class="button ghost" id="artifact-cancel">取消</button>
+        <button type="submit" class="button primary">提交并审计</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="blocker-dialog" class="modal">
+    <form method="dialog" id="blocker-form">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">ASK FOR HELP</p>
+          <h2>请求协助</h2>
+        </div>
+        <button type="button" class="icon-button" id="blocker-close" aria-label="关闭">×</button>
+      </div>
+      <input type="hidden" id="blocker-task-id" />
+      <input type="hidden" id="blocker-member-id" />
+      <label>
+        <span>卡在哪里</span>
+        <textarea id="blocker-summary" rows="4" required placeholder="例如：上游字段名和文档不一致，脚本读不到数据…"></textarea>
+      </label>
+      <label>
+        <span>希望得到什么帮助</span>
+        <input id="blocker-help" placeholder="例如：字段映射或 Mock 数据" />
+      </label>
+      <p class="modal-hint">这是成员主动确认的阻塞，系统不会据此推断投入程度。</p>
+      <div class="modal-actions">
+        <button type="button" class="button ghost" id="blocker-cancel">取消</button>
+        <button type="submit" class="button dark">提交阻塞</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

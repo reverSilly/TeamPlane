@@ -1,0 +1,61 @@
+{
+  "schema_version": "0.1",
+  "title": "城市骑行数据分析",
+  "course": "CS337 数据分析",
+  "summary": "把骑行数据加工为可复现的指标、图表和报告，并保持接口字段一致。",
+  "deadline": "2026-03-21T23:59:00+08:00",
+  "requirements": [
+    { "id": "R1", "title": "数据清洗过程可复现", "source_ref": "rubric.p1", "must_pass": true },
+    { "id": "R2", "title": "指标口径与字段契约一致", "source_ref": "rubric.p2", "must_pass": true }
+  ],
+  "contracts": [
+    {
+      "id": "C1",
+      "name": "骑行指标交付契约",
+      "producer_task": "T2",
+      "consumer_tasks": ["T3"],
+      "format": "json",
+      "required_fields": ["user_id", "started_at", "distance_km"]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "清洗口径与字段设计",
+      "description": "确定缺失值、异常行程和字段命名规则，形成数据字典。",
+      "depends_on": [],
+      "required_skills": ["data analysis", "writing"],
+      "estimated_hours": 3,
+      "due_at": "2026-03-19T12:00:00+08:00",
+      "evidence_due_at": "2026-03-19T00:00:00+08:00",
+      "deliverables": [
+        { "id": "D1", "title": "数据字典", "artifact_kind": "document" }
+      ],
+      "acceptance_checks": ["说明缺失值处理", "字段命名与契约一致"]
+    },
+    {
+      "id": "T2",
+      "title": "指标计算与 JSON 接口",
+      "description": "计算核心指标，输出下游可消费的 JSON。",
+      "depends_on": ["T1"],
+      "required_skills": ["python", "api"],
+      "estimated_hours": 5,
+      "due_at": "2026-03-20T12:00:00+08:00",
+      "evidence_due_at": "2026-03-20T00:00:00+08:00",
+      "deliverables": [
+        { "id": "D2", "title": "指标 JSON 样例", "artifact_kind": "data" }
+      ],
+      "acceptance_checks": ["字段符合 C1 契约", "无 TODO"],
+      "output_contract_id": "C1"
+    }
+  ],
+  "deliverables": [
+    { "id": "D0", "title": "最终报告", "artifact_kind": "document" }
+  ],
+  "communication": {
+    "private_first": true,
+    "no_public_ranking": true,
+    "member_can_see_shared_summary": true,
+    "leader_escalation_requires_dependency_impact": true
+  }
+}

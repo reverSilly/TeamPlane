@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import io
+import zipfile
+
+from app.agents.policy import assert_safe_message
+
+
+def test_demo_reconciliation_finds_contract_mismatch(client):
+    boot = client.get("/api/bootstrap").json()
+    project_id = boot["demo_project_id"]
+
+    response = client.post(f"/api/projects/{project_id}/agent/run")
+    assert response.status_code == 200, response.text
+    dashboard = response.json()["dashboard"]
+
+    task_by_key = {task["manifest_key"]: task for task in dashboard["tasks"]}
+    evidence = task_by_key["T2"]["latest_evidence"]
+    assert evidence["state"] == "failed"
+    failed_ids = {check["check_id"] for check in evidence["checks"] if check["status"] == "fail"}
+    assert "contract.required_fields" in failed_ids
+    assert "artifact.placeholders" in failed_ids
+    assert task_by_key["T2"]["status"] == "needs_revision"
+
+    kinds = {risk["kind"] for risk in dashboard["risks"]}
+    assert {"evidence_failed", "blocked", "upstream_block"} <= kinds
+
+    audiences = {item["audience"] for item in dashboard["interventions"]}
+    assert "member" in audiences
+    assert "leader" in audiences
+    assert all(item["channel"] in {"private", "leader_inbox"} for item in dashboard["interventions"])
+    for item in dashboard["interventions"]:
+        assert_safe_message(item["message"])
+
+    assert dashboard["replans"]
+    assert all(item["status"] == "proposed" for item in dashboard["replans"])
+
+
+def test_workflow_is_idempotent_on_second_run(client):
+    project_id = client.get("/api/bootstrap").json()["demo_project_id"]
+    first = client.post(f"/api/projects/{project_id}/agent/run").json()["dashboard"]
+    second = client.post(f"/api/projects/{project_id}/agent/run").json()["dashboard"]
+
+    assert len(second["risks"]) == len(first["risks"])
+    assert len(second["replans"]) == len(first["replans"])
+    # Communication is not spammed on every reconciliation cycle.
+    assert len(second["interventions"]) == len(first["interventions"])
+
+
+def test_member_workspace_is_scoped_and_transparent(client):
+    boot = client.get("/api/bootstrap").json()
+    project_id = boot["demo_project_id"]
+    member = next(item for item in boot["members"] if item["name"] == "陈可")
+    client.post(f"/api/projects/{project_id}/agent/run")
+
+    response = client.get(f"/api/projects/{project_id}/members/{member['id']}/workspace")
+    assert response.status_code == 200
+    workspace = response.json()
+    assert all(task["owner_id"] == member["id"] for task in workspace["tasks"])
+    assert {task["title"] for task in workspace["tasks"]} == {"交互图表与验证"}
+
+    transparency = workspace["transparency"]
+    assert any("产物" in item for item in transparency["leader_sees"])
+    assert any("排名" in item for item in transparency["leader_does_not_see"])
+    assert workspace["interventions"]
+    assert all(item["disclosure"]["member_visible"] for item in workspace["interventions"])
+
+
+def test_full_blank_project_lifecycle(blank_client):
+    deadline = "2030-01-20T23:59:00+08:00"
+    project = blank_client.post(
+        "/api/projects",
+        json={
+            "title": "课程设计",
+            "brief": "完成一个包含 JSON 接口和报告的数据分析项目。\n要求可复现。",
+            "course": "TEST101",
+            "deadline": deadline,
+        },
+    ).json()
+    project_id = project["id"]
+
+    member = blank_client.post(
+        f"/api/projects/{project_id}/members",
+        json={
+            "name": "测试成员",
+            "skills": ["python", "writing", "data analysis"],
+            "available_hours": 20,
+            "preferences": ["数据清洗"],
+        },
+    ).json()
+
+    compiled = blank_client.post(f"/api/projects/{project_id}/compile")
+    assert compiled.status_code == 200, compiled.text
+    assert len(compiled.json()["tasks"]) == 4
+    assert blank_client.post(f"/api/projects/{project_id}/approve-manifest").status_code == 200
+
+    proposals = blank_client.post(f"/api/projects/{project_id}/assign")
+    assert proposals.status_code == 200, proposals.text
+    assert len(proposals.json()["assignments"]) == 4
+    assert blank_client.post(f"/api/projects/{project_id}/approve-assignments").status_code == 200
+
+    tasks = blank_client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
+    first = next(task for task in tasks if task["manifest_key"] == "T1")
+    submit = blank_client.post(
+        f"/api/tasks/{first['id']}/artifacts",
+        json={
+            "member_id": member["id"],
+            "filename": "design.md",
+            "kind": "document",
+            "content": (
+                "# 方案\n\n本项目明确输入为课程提供的原始数据，输出为清洗后的 JSON 和最终报告。"
+                "缺失值采用中位数填充，异常值按三倍标准差剔除。复现命令和随机种子均记录在脚本中。"
+            ),
+        },
+    )
+    assert submit.status_code == 200, submit.text
+
+    run = blank_client.post(f"/api/projects/{project_id}/agent/run")
+    assert run.status_code == 200, run.text
+    task = next(
+        item
+        for item in run.json()["dashboard"]["tasks"]
+        if item["manifest_key"] == "T1"
+    )
+    assert task["latest_evidence"]["state"] == "passed"
+    assert task["status"] == "evidence_received"
+
+    accepted = blank_client.post(f"/api/tasks/{first['id']}/accept")
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "accepted"
+
+    package = blank_client.get(f"/api/projects/{project_id}/delivery.zip")
+    assert package.status_code == 200
+    archive = zipfile.ZipFile(io.BytesIO(package.content))
+    assert "manifest.json" in archive.namelist()
+    assert "report.md" in archive.namelist()
+    assert any(name.endswith("design.md") for name in archive.namelist())
+
+
+def test_replan_decision_does_not_auto_reassign(client):
+    project_id = client.get("/api/bootstrap").json()["demo_project_id"]
+    dashboard = client.post(f"/api/projects/{project_id}/agent/run").json()["dashboard"]
+    proposal = dashboard["replans"][0]
+    before = {
+        task["id"]: task["owner_id"] for task in dashboard["tasks"]
+    }
+
+    response = client.post(
+        f"/api/replans/{proposal['id']}/decision", json={"accepted": True}
+    )
+    assert response.status_code == 200
+    after = {
+        task["id"]: task["owner_id"]
+        for task in client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
+    }
+    assert before == after
