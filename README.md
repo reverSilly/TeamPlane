@@ -146,6 +146,7 @@ tests/          端到端工作流与政策测试
 - [MVP 与演示脚本](docs/05-mvp-demo.md)
 - [开放问题](docs/06-open-questions.md)
 - [团队交接与并行开发](docs/07-team-handoff.md)
+- [架构讨论纪要 v0.3](docs/08-architecture-review.md)
 - [原始讨论稿](docs/original-brainstorm.md)
 
 ## 这个骨架刻意没做什么
