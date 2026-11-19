@@ -329,9 +329,17 @@ class EvidenceChecker:
         try:
             result = MarkItDown().convert(str(file_path))
             text = (getattr(result, "text_content", None) or "").strip()
+            # markitdown emits Markdown, so "user_id" comes back as "user\_id".
+            # Undo the escaping that would otherwise distort quoted field names
+            # in the report and look like a rendering bug to the reader.
+            for escaped, plain in _MARKDOWN_ESCAPES:
+                text = text.replace(escaped, plain)
             return text or None
         except Exception:
             return None
+
+
+_MARKDOWN_ESCAPES = (("\\_", "_"), ("\\*", "*"), ("\\[", "["), ("\\]", "]"), ("\\#", "#"))
 
 
 def describe_reviews(reviews: list[dict[str, Any]]) -> str:

@@ -5,24 +5,24 @@
 - 项目创建、Manifest 编译、任务 DAG；
 - 成员画像与分工建议、Leader 调整与批准；
 - 本地/URI 产物提交、版本与哈希；
-- 确定性证据审计 + 可选 LLM 定性检查；
+- 模型审读产物并写报告（docx / pdf / xlsx 经 markitdown 抽取正文）+ 人工确认门控；
 - 风险检测、私域帮助、Leader 风险摘要；
 - 可逆重规划提案与人工决定；
 - 双视角 Web UI、事件时间线、交付 ZIP；
-- Agent Work MCP 雏形。
+- Agent Work MCP 雏形（含身份绑定：`TEAMPLANE_MEMBER_ID` / `TEAMPLANE_PROJECT_ID`）。
 
 ## 暂未实现（适合分给其他成员）
 
 | 模块 | 建议负责人 | 验收标准 |
 | --- | --- | --- |
-| 认证与成员 token | 后端 | 成员只能访问自己的 workspace |
+| 认证与成员 token | 后端 | 成员只能访问自己的 workspace；MCP 未绑定身份时默认拒绝 |
 | Canvas / GitHub / 飞书连接器 | 集成 | 能从链接静默拉取新版本，写入 artifact |
 | Postgres + 对象存储 | 后端 | Repository/ArtifactStore 可切换 |
 | Webhook 与队列 | 后端 | 文件更新事件触发单个子图调谐 |
-| 真实 PDF/OCR 解析 | AI | 能从 Rubric 提取评分项并绑定任务 |
+| 截图与扫描件识别 | AI | 图片类产物能读出文字（当前仅文本类格式） |
 | 前端工程化 | 前端 | React/Vue 版本保留现有交互 |
 | 可用性测试 | 产品 | 5 组真实课程小组完成首次分工 |
-| 评测集 | 算法 | 20 个契约错误/占位符样例的检出率与误报率 |
+| 评测集 | 算法 | 20 份真实产物的审读意见与人工判断一致率 |
 
 ## 3 分钟演示
 
@@ -37,15 +37,16 @@
 - 指出 T2 的输出契约要求 `user_id / started_at / distance_km`；
 - 展示成员画像与负载，而不是“能力总分”。
 
-### 1:00–1:50 证据审计
+### 1:00–1:50 审读与确认
 
 点击 **运行 Agent 调谐**：
 
-- 审计王博的 `metrics_sample.json`：
-  - `TODO` 占位；
-  - 字段 `uid/startedAt/distance` 与契约不一致；
-  - 下游 T3 无法读取；
-- 展示证据状态从 `missing` 变成 `failed`，并强调“这是产物问题，不是态度判断”。
+- 模型审读王博的 `metrics_sample.json`，在报告里**引用原文**指出：
+  - 字段 `uid/startedAt/distance` 与契约 `user_id/started_at/distance_km` 不一致；
+  - 下游 T3 按契约取值会拿到空；
+- 展示证据状态从 `missing` 变成 `reviewed`（**不是 `passed`**）；
+- 强调两句话：“这是产物问题，不是态度判断”和“机器只写报告，签字的人是你”；
+- 点 **确认通过** 或 **退回修改**，状态才变成 `accepted` / `revise_requested`。
 
 ### 1:50–2:30 沟通与决策
 

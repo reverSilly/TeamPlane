@@ -99,8 +99,8 @@ class AssignmentPlanner:
         payload = self.llm.json(
             system=f"{ASSIGNMENT_SYSTEM}\n\n{phase.briefing()}",
             user=(
-                f"## 任务\n" + "\n".join(task_lines) + "\n\n"
-                f"## 成员\n" + "\n".join(member_lines) + "\n\n"
+                "## 任务\n" + "\n".join(task_lines) + "\n\n"
+                "## 成员\n" + "\n".join(member_lines) + "\n\n"
                 "给每个任务指定一个人。判断时考虑：技能与已有作品是否够用、这段时间及忙碌时段是否腾得出、"
                 "谁做能少一次交接、有没有人明显被压太多。"
                 "如果某个任务谁都不太合适，直接说明，并把最愿意试的人排在前面。"

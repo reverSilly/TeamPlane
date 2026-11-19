@@ -111,8 +111,12 @@ assigned/evidence_received → blocked（成员主动确认）
 证据状态：
 
 ```text
-missing → received → needs_review / passed / failed
+missing → received（已收到，未读）
+        → reviewed（模型写了报告，等人看）
+        → accepted / revise_requested（只有人能写）
 ```
+
+没有 `passed` / `failed`：机器只能写报告，不能判定工作被完成。
 
 关键原则：
 

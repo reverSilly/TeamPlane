@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 from app.agents.llm import LLMClient
-from app.agents.prompts import INTERVENTION_SYSTEM
 from app.config import Settings
 from app.models import ProjectStatus, RiskLevel, TaskStatus
 from app.phases import current_phase
