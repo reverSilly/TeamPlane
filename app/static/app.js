@@ -11,6 +11,7 @@ const state = {
 const TASK_LABELS = {
   proposed: "待确认",
   assigned: "已分配",
+  in_progress: "推进中",
   evidence_received: "待验收",
   needs_revision: "需修订",
   accepted: "已验收",
@@ -21,16 +22,10 @@ const EVIDENCE_LABELS = {
   missing: "尚未提交",
   received: "已收到，未读",
   reviewed: "已有审读意见",
+  manual_review_required: "待人工审核",
   accepted: "已确认",
   revise_requested: "已退回修改",
   blocked: "已阻塞",
-};
-
-const VERDICT_LABELS = {
-  met: "能看到证据",
-  partial: "部分看到",
-  not_met: "没看到",
-  unclear: "证据不足",
 };
 
 const UI_TERMS = {
@@ -38,8 +33,9 @@ const UI_TERMS = {
   evidence_unclear: "交付说明待补充", contract_mismatch: "接口字段不一致",
   upstream_block: "上游依赖受阻", workload: "工作量提醒", scope_drift: "任务范围变化",
   other: "其他提醒", critical: "紧急", high: "高风险", watch: "需关注", info: "提示",
-  member_note: "成员说明", checker_state: "审读状态", checker_summary: "审读摘要",
-  blocked_by: "依赖的待验收任务", due: "截止时间", ...TASK_LABELS,
+  member_note: "成员说明", checker_state: "审读状态",
+  checker_summary: "审读摘要", blocked_by: "依赖的待验收任务", need_more_info: "需补充信息",
+  revise: "建议修订", due: "截止时间", ...TASK_LABELS,
 };
 
 function readable(value) {
@@ -56,9 +52,8 @@ function renderReviews(evidence) {
   const rows = reviews
     .map(
       (review) =>
-        `<div class="audit-check ${esc(review.verdict)}">
+        `<div class="audit-check">
           <strong>${esc(review.criterion)}</strong>
-          <span class="verdict">${esc(VERDICT_LABELS[review.verdict] || review.verdict)}</span>
           <div>${esc(readable(review.comment))}</div>
           ${review.quote ? `<blockquote>${esc(review.quote)}</blockquote>` : ""}
         </div>`
@@ -84,10 +79,12 @@ const EVENT_LABELS = {
   "assignment.approved": "分工已下发",
   "artifact.received": "收到新产物",
   "evidence.reported": "审读报告已生成",
+  "dag.node_state_updated": "节点状态已更新",
+  "dag.hook.propagated": "下游 Hook 已同步",
+  "dag.preview_approved": "DAG 变更已批准",
   "risk.detected": "发现风险",
   "risk.resolved": "风险已解除",
   "intervention.created": "已生成沟通动作",
-  "intervention.acknowledged": "成员已确认消息",
   "replan.proposed": "重规划建议",
   "replan.decided": "重规划已决定",
   "blocker.reported": "成员报告阻塞",
@@ -129,11 +126,10 @@ function initials(name) {
 }
 
 async function api(path, options = {}) {
-  const isForm = options.body instanceof FormData;
-  const headers = isForm
-    ? options.headers || {}
-    : { "Content-Type": "application/json", ...(options.headers || {}) };
-  const response = await fetch(path, { ...options, headers });
+  const response = await fetch(path, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
   const text = await response.text();
   let payload = null;
   try {
@@ -181,6 +177,8 @@ async function init() {
     bindEvents();
     if (params.get("view") === "member") {
       await switchView("member");
+    } else if (params.get("view") === "manual") {
+      await switchView("manual");
     } else {
       await loadLeader();
     }
@@ -221,12 +219,35 @@ function bindEvents() {
       await decideTask(button.dataset.taskId, "revise");
     } else if (action === "decide-replan") {
       await decideReplan(button.dataset.replanId, button.dataset.accepted === "true");
+    } else if (action === "preview-reject") {
+      await requestDagPreview(button.dataset.taskId, "reject");
+    } else if (action === "preview-force-approve") {
+      await requestDagPreview(button.dataset.taskId, "force_approve");
     }
   });
 
-  $("#artifact-file").addEventListener("change", (event) => {
-    const file = event.target.files[0];
-    if (file) $("#artifact-filename").value = file.name;
+  $("#artifact-file").addEventListener("change", async (event) => {
+    const picker = event.target;
+    const file = picker.files[0];
+    if (!file) return;
+    const submit = $("#artifact-form [type=submit]");
+    submit.disabled = true;
+    try {
+      const bytes = await file.arrayBuffer();
+      if (file !== picker.files[0]) return;
+      const content = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+      if (content.includes("\0")) throw new Error();
+      $("#artifact-content").value = content;
+      $("#artifact-filename").value = file.name;
+    } catch {
+      if (file === picker.files[0]) {
+        $("#artifact-filename").value = file.name;
+        $("#artifact-content").value = "";
+        toast(`已选择文件 ${file.name}（将通过二进制上传提交）`);
+      }
+    } finally {
+      if (!picker.files[0] || file === picker.files[0]) submit.disabled = false;
+    }
   });
   $("#artifact-close").addEventListener("click", () => $("#artifact-dialog").close());
   $("#artifact-cancel").addEventListener("click", () => $("#artifact-dialog").close());
@@ -242,8 +263,12 @@ async function switchView(view) {
   $$(".view-tab").forEach((tab) => tab.classList.toggle("is-active", tab.dataset.view === view));
   $("#leader-view").classList.toggle("is-hidden", view !== "leader");
   $("#member-view").classList.toggle("is-hidden", view !== "member");
+  const manualEl = $("#manual-audit-view");
+  if (manualEl) manualEl.classList.toggle("is-hidden", view !== "manual");
   if (view === "leader") {
     await loadLeader();
+  } else if (view === "manual") {
+    await loadManualAudit();
   } else {
     await loadMember();
   }
@@ -255,6 +280,7 @@ async function loadLeader() {
   state.leader = data;
   renderHeader(data);
   renderDag(data);
+  renderDagPreviews(data.pending_dag_previews || []);
   renderRisks(data);
   renderMembers(data);
   renderEvents(data);
@@ -272,8 +298,7 @@ async function loadMember() {
   renderMemberHeader(data.project, data.phase);
   renderMemberSelect();
   $("#member-copilot-mode").textContent = "待提问";
-  $("#member-copilot-output").textContent =
-    "可以询问自己任务的交付要求，或整个项目的上下游进展。";
+  $("#member-copilot-output").textContent = "可以询问当前任务的交付要求或上游进展。";
   renderMember(data);
 }
 
@@ -285,10 +310,9 @@ function renderMemberHeader(project, phase) {
   status.className = `status-pill ${project.status === "at_risk" ? "at_risk" : ""}`;
   $("#project-deadline").textContent = fmtDate(project.deadline);
   $("#risk-meta-label").textContent = "数据范围";
-  $("#risk-count").textContent = "全项目可见";
+  $("#risk-count").textContent = "全项目全局可见";
   if (phase) {
-    $("#phase-label").textContent =
-      `${phase.label.split("（")[0]} · 剩 ${phase.days_left} 天`;
+    $("#phase-label").textContent = `${phase.label} · ${phase.milestone}`;
   }
 }
 
@@ -308,7 +332,7 @@ function renderHeader(data) {
       `${data.phase.label.split("（")[0]} · 剩 ${data.phase.days_left} 天`;
     $("#phase-label").title = data.phase.stance;
   }
-  $("#pending-count").textContent = data.pending_replans + data.counts.open_risks;
+  $("#pending-count").textContent = (data.pending_dag_previews || []).length + " 项预览";
   $("#decision-count").textContent = data.pending_replans + " 项方案待决定";
   $("#task-summary").textContent = `共 ${data.counts.tasks} 项 · 已验收 ${data.counts.accepted} 项`;
 }
@@ -397,8 +421,8 @@ function taskCard(task) {
         <div class="evidence-summary">${esc(
           readable(evidence?.summary) ||
             (task.latest_artifact
-              ? `已收到 ${task.latest_artifact.filename}，等待审读。`
-              : "尚未收到产物。缺失证据不代表没有投入。")
+              ? `已收到 ${task.latest_artifact.filename}，等待 Agent 审计。`
+              : "尚未收到可审计产物。缺失证据不代表没有投入。")
         )}</div>
         ${
           evidence?.report || evidence?.reviews?.length
@@ -414,6 +438,8 @@ function taskCard(task) {
                <button class="button subtle tiny" data-action="revise-task" data-task-id="${esc(task.id)}">退回修改</button>`
             : ""
         }
+        <button class="button subtle tiny" data-action="preview-force-approve" data-task-id="${esc(task.id)}">预览强过</button>
+        <button class="button subtle tiny" data-action="preview-reject" data-task-id="${esc(task.id)}">预览打回</button>
         <span class="status-label">截止 ${esc(fmtDate(task.due_at))}</span>
       </div>
     </article>`;
@@ -423,7 +449,7 @@ function renderRisks(data) {
   const container = $("#risk-list");
   if (!data.risks.length) {
     container.innerHTML =
-      '<div class="empty-state"><strong>暂无开放风险</strong>检查项目进展后可查看最新记录。</div>';
+      '<div class="empty-state"><strong>暂无其他风险记录</strong>检查项目进展后可查看最新记录。</div>';
     return;
   }
   const groups = new Map();
@@ -434,7 +460,7 @@ function renderRisks(data) {
   }
   container.innerHTML = [...groups.entries()].map(([id, risks]) => {
     const task = data.tasks.find(t => t.id === id);
-    return `<details class="risk-group" open><summary>${esc(task?.title || "项目整体")} · ${risks.length} 条风险记录</summary>${risks.map(
+    return `<details class="risk-group"><summary>${esc(task?.title || "项目整体")} · ${risks.length} 条风险记录</summary>${risks.map(
       (risk) => `
       <article class="risk-card ${esc(risk.level)}">
         <div class="risk-top">
@@ -560,32 +586,19 @@ function renderMemberSelect() {
 
 function renderMember(data) {
   const container = $("#member-task-list");
+  let html = "";
   if (!data.tasks.length) {
-    container.innerHTML =
-      '<div class="panel empty-state"><strong>当前没有分配给你的任务</strong>你可以在下方查看整个项目的进展。</div>';
+    html = '<div class="panel empty-state"><strong>当前没有任务</strong>如果这与预期不符，请联系 Leader 检查分工。</div>';
   } else {
-    container.innerHTML = data.tasks.map((task) => memberTaskCard(task, data.member.id)).join("");
+    html = data.tasks.map((task) => memberTaskCard(task, data.member.id)).join("");
   }
-
-  const overview = $("#member-project-overview");
   const allTasks = data.project_tasks || [];
-  overview.innerHTML = allTasks.length
-    ? allTasks
-        .map(
-          (task) => `
-          <div class="timeline-item">
-            <span class="timeline-dot ${task.status === "blocked" ? "risk" : ""}"></span>
-            <div>
-              <div class="timeline-label">${esc(task.manifest_key)} · ${esc(task.title)}（${esc(task.owner_name || "未分配")}）</div>
-              <div class="timeline-detail">状态：${esc(TASK_LABELS[task.status] || task.status)}${
-                task.latest_artifact ? ` · 最新产物：${esc(task.latest_artifact.filename)} v${task.latest_artifact.version}` : " · 暂无产物"
-              }</div>
-            </div>
-            <span class="timeline-time">${esc(fmtDate(task.due_at))}</span>
-          </div>`
-        )
-        .join("")
-    : '<div class="empty-state">暂无项目任务。</div>';
+  if (allTasks.length) {
+    html += `<section class="panel" style="margin-top:16px;"><h3>项目全局进展（全员可见）</h3><ul>` +
+      allTasks.map(t => `<li><strong>${esc(t.manifest_key || "")} ${esc(t.title)}</strong>（${esc(t.owner_name || "未分配")}）— ${esc(TASK_LABELS[t.status] || t.status)}${t.latest_artifact ? ` · ${esc(t.latest_artifact.filename)}` : ""}</li>`).join("") +
+      `</ul></section>`;
+  }
+  container.innerHTML = html;
 
   const transparency = data.transparency;
   $("#transparency-list").innerHTML = `
@@ -681,42 +694,38 @@ async function submitArtifact(event) {
   event.preventDefault();
   const taskId = $("#artifact-task-id").value;
   const memberId = $("#artifact-member-id").value;
-  const file = $("#artifact-file").files[0];
-  const content = $("#artifact-content").value;
-  if (!file && !content.trim()) {
-    toast("请选择一个文件，或填写文本内容");
-    return;
-  }
   const button = event.submitter || event.target.querySelector('[type="submit"]');
   button.disabled = true;
   button.textContent = "提交中…";
   try {
+    const file = $("#artifact-file").files[0];
     if (file) {
-      const form = new FormData();
-      form.append("member_id", memberId);
-      form.append("kind", $("#artifact-kind").value);
-      form.append("file", file);
-      await api(`/api/tasks/${taskId}/artifacts/upload`, { method: "POST", body: form });
+      const fd = new FormData();
+      fd.append("member_id", memberId);
+      fd.append("kind", $("#artifact-kind").value);
+      fd.append("file", file);
+      const resp = await fetch(`/api/tasks/${taskId}/artifacts/upload`, { method: "POST", body: fd });
+      if (!resp.ok) throw new Error(await resp.text());
     } else {
       await api(`/api/tasks/${taskId}/artifacts`, {
         method: "POST",
         body: JSON.stringify({
           member_id: memberId,
           filename: $("#artifact-filename").value,
-          content,
+          content: $("#artifact-content").value,
           kind: $("#artifact-kind").value,
         }),
       });
     }
     $("#artifact-dialog").close();
-    toast("产物已收到，正在更新审读");
+    toast("产物已收到，Agent 正在审计");
     await runCycle(true);
     await refreshCurrentView();
   } catch (error) {
     toast(error.message);
   } finally {
     button.disabled = false;
-    button.textContent = "提交并审读";
+    button.textContent = "提交并审计";
   }
 }
 
@@ -792,7 +801,7 @@ async function runCycle(silent = false) {
     });
     const run = result.run;
     toast(
-      `检查完成，${run.audits} 次审读 · ${run.risks} 个风险 · ${run.interventions} 条沟通`
+      `检查完成，${run.audits} 次审计 · ${run.risks} 个风险 · ${run.interventions} 条沟通`
     );
     if (!silent && state.view === "leader") await loadLeader();
     if (state.view === "member") await loadMember();
@@ -805,6 +814,7 @@ async function runCycle(silent = false) {
 
 async function refreshCurrentView() {
   if (state.view === "leader") await loadLeader();
+  else if (state.view === "manual") await loadManualAudit();
   else await loadMember();
 }
 
@@ -816,7 +826,7 @@ async function askCopilot(kind) {
   const mode = isLeader ? $("#leader-copilot-mode") : $("#member-copilot-mode");
   const message = input.value.trim();
   if (!message) return;
-  output.textContent = "正在读取项目进展…";
+  output.textContent = "正在读取项目全局上下文…";
   try {
     const path = isLeader
       ? `/api/projects/${state.projectId}/copilot/leader`
@@ -827,11 +837,104 @@ async function askCopilot(kind) {
     });
     if (!isLeader && selected !== state.selectedMemberId) return;
     output.textContent = data.reply;
-    mode.textContent = data.mode === "llm" ? "模型回答" : "规则回答";
+    mode.textContent = data.mode === "llm" ? "模型回答" : "人工看板";
     input.value = "";
   } catch (error) {
     output.textContent = `无法回答：${error.message}`;
   }
+}
+
+function renderDagPreviews(previews) {
+  const host = $("#leader-dag-previews");
+  if (!host) return;
+  if (!previews.length) {
+    host.innerHTML = "";
+    return;
+  }
+  host.innerHTML = previews.map((p) => {
+    const data = p.preview || {};
+    const changes = (data.node_changes || []).map((c) =>
+      `<li><strong>${esc(c.title)}</strong>（${esc(c.direction)}）：${esc(c.old_status)} → ${esc(c.new_status || c.old_status)} — ${esc(c.reason || "")}</li>`
+    ).join("");
+    return `
+      <div class="risk-card" style="margin-bottom:10px;">
+        <strong>DAG 变更预览（${esc(p.action)}）</strong>
+        <p class="muted">${esc(data.summary || "")}</p>
+        <ul>${changes}</ul>
+        <div class="task-actions">
+          <button type="button" class="button tiny dark" onclick="decideDagPreview('${p.id}', true)">批准并执行</button>
+          <button type="button" class="button tiny subtle" onclick="decideDagPreview('${p.id}', false)">取消</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function decideDagPreview(previewId, approved) {
+  await api(`/api/projects/${state.projectId}/dag/previews/${previewId}/decide`, {
+    method: "POST",
+    body: JSON.stringify({ approved }),
+  });
+  await loadLeader();
+}
+
+async function requestDagPreview(taskId, action) {
+  const reason = window.prompt(action === "reject" ? "输入打回/约束变更原因" : "输入强制通过/豁免说明", "") ?? "";
+  await api(`/api/tasks/${taskId}/dag/preview`, {
+    method: "POST",
+    body: JSON.stringify({ action, reason }),
+  });
+  toast("已生成 DAG 变更预览，请在右侧确认批准");
+  await loadLeader();
+}
+
+async function loadManualAudit() {
+  const data = await api(`/api/projects/${state.projectId}/dashboard`);
+  const host = $("#manual-audit-list");
+  if (!host) return;
+  const tasks = data.tasks || [];
+  const queue = tasks.filter((t) =>
+    (t.latest_evidence && t.latest_evidence.state === "manual_review_required") ||
+    t.status === "evidence_received"
+  );
+  if (!queue.length) {
+    host.innerHTML = "<p class='muted'>当前没有待人工审核的任务产物。</p>";
+    return;
+  }
+  host.innerHTML = queue.map((t) => `
+    <div class="task-card">
+      <h4>${esc(t.title)} <span class="status-pill">${esc(t.status)}</span></h4>
+      <p class="muted">验收约束：${esc((t.acceptance_criteria || []).join("；") || "无")}</p>
+      <p class="muted">最新产物：${esc(t.latest_artifact ? t.latest_artifact.filename : "无")}</p>
+      <p class="muted">上游 Hook 上下文：${esc((t.upstream_context || []).map(u => `${u.title}(${u.status})`).join("，") || "无")}</p>
+      <div class="stack" style="margin-top:8px;">
+        <input id="ma-member-${t.id}" placeholder="给成员的友善反馈（可选）" />
+        <input id="ma-leader-${t.id}" placeholder="给组长的进度汇报（可选）" />
+        <select id="ma-status-${t.id}">
+          <option value="in_progress">推进部分进度 (in_progress)</option>
+          <option value="needs_revision">打回修订 (needs_revision)</option>
+          <option value="accepted">审核通过 (accepted)</option>
+        </select>
+        <button type="button" class="button tiny dark" onclick="submitManualAudit('${t.id}')">提交人工审核操作</button>
+      </div>
+    </div>
+  `).join("");
+}
+
+async function submitManualAudit(taskId) {
+  const notifyMsg = ($("#ma-member-" + taskId)?.value || "").trim();
+  const leaderMsg = ($("#ma-leader-" + taskId)?.value || "").trim();
+  const newStatus = $("#ma-status-" + taskId)?.value || "in_progress";
+  await api(`/api/tasks/${taskId}/manual-audit`, {
+    method: "POST",
+    body: JSON.stringify({
+      notify_member_message: notifyMsg,
+      report_to_leader_message: leaderMsg,
+      new_status: newStatus,
+      progress_summary: notifyMsg || `人工审核更新状态为 ${newStatus}`,
+    }),
+  });
+  await loadManualAudit();
 }
 
 init();
