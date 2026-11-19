@@ -107,6 +107,14 @@ def test_full_blank_project_lifecycle_without_llm_falls_back_to_manual(blank_cli
 
     tasks = blank_client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
     first = tasks[0]
+    edit = blank_client.patch(
+        f"/api/projects/{project_id}/assignments/{first['id']}",
+        json={"owner_id": member["id"], "note": "人工指定负责人"},
+    )
+    assert edit.status_code == 200, edit.text
+    approve = blank_client.post(f"/api/projects/{project_id}/approve-assignments")
+    assert approve.status_code == 200, approve.text
+
     submit = blank_client.post(
         f"/api/tasks/{first['id']}/artifacts",
         json={

@@ -111,6 +111,8 @@ class StubModel:
         self.calls.append(system[:20])
         if "CI/CD 审计" in system or "产物审读" in system:
             return self.checker
+        if "审核一条即将发给小组成员的私信" in system:
+            return {"pass": True, "reason": "语气友善"}
         if "分工 Agent" in system:
             return self.assignments
         if "打扰 Leader" in system:
@@ -124,7 +126,9 @@ class StubModel:
     def text(self, *, system: str, user: str):
         self.calls.append("text")
         if "沟通 Agent" in system:
-            return "这一版里字段名和契约还对不上，我可以先帮你把映射写出来。这不代表你没有投入。"
+            return "这一版里字段名和契约还对不上，我可以先帮你把映射写出来，方便时一起看下。"
+        if "Leader 写风险简报" in system:
+            return "王博的 T2 字段与 C1 契约不一致，已阻塞陈可的 T3，建议立即拍板先补映射表。"
         return None
 
 

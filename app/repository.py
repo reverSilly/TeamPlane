@@ -226,6 +226,22 @@ class Repository:
         )
 
     def update_task(self, task_id: str, **fields: Any) -> dict[str, Any]:
+        json_aliases = {
+            "dependencies": "dependencies_json",
+            "upstream_context": "upstream_context_json",
+            "required_skills": "required_skills_json",
+            "acceptance_criteria": "acceptance_criteria_json",
+            "expected_artifacts": "expected_artifacts_json",
+        }
+        normalized: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key in json_aliases:
+                normalized[json_aliases[key]] = (
+                    value if isinstance(value, str) else dumps(value)
+                )
+            else:
+                normalized[key] = value
+
         allowed = {
             "title",
             "description",
@@ -243,16 +259,16 @@ class Repository:
             "due_at",
             "evidence_due_at",
         }
-        unknown = set(fields) - allowed
+        unknown = set(normalized) - allowed
         if unknown:
             raise ValueError(f"unsupported task fields: {sorted(unknown)}")
-        if not fields:
+        if not normalized:
             return self.require_task(task_id)
-        fields["updated_at"] = iso()
-        assignments = ", ".join(f"{key} = ?" for key in fields)
+        normalized["updated_at"] = iso()
+        assignments = ", ".join(f"{key} = ?" for key in normalized)
         self._write(
             f"UPDATE tasks SET {assignments} WHERE id = ?",
-            (*fields.values(), task_id),
+            (*normalized.values(), task_id),
         )
         return self.require_task(task_id)
 
@@ -446,15 +462,28 @@ class Repository:
         )
 
     def update_risk(self, risk_id: str, **fields: Any) -> dict[str, Any]:
+        json_aliases = {
+            "evidence_refs": "evidence_refs_json",
+            "options": "options_json",
+        }
+        normalized: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key in json_aliases:
+                normalized[json_aliases[key]] = (
+                    value if isinstance(value, str) else dumps(value)
+                )
+            else:
+                normalized[key] = value
+
         allowed = {"level", "summary", "evidence_refs_json", "options_json", "status"}
-        unknown = set(fields) - allowed
+        unknown = set(normalized) - allowed
         if unknown:
             raise ValueError(f"unsupported risk fields: {sorted(unknown)}")
-        fields["updated_at"] = iso()
-        assignments = ", ".join(f"{key} = ?" for key in fields)
+        normalized["updated_at"] = iso()
+        assignments = ", ".join(f"{key} = ?" for key in normalized)
         self._write(
             f"UPDATE risks SET {assignments} WHERE id = ?",
-            (*fields.values(), risk_id),
+            (*normalized.values(), risk_id),
         )
         return self.require_risk(risk_id)
 
