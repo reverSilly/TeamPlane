@@ -285,6 +285,7 @@ async function loadLeader() {
   renderMembers(data);
   renderEvents(data);
   renderReplans(data);
+  await loadCopilotHistory("leader");
 }
 
 async function loadMember() {
@@ -297,9 +298,8 @@ async function loadMember() {
   state.member = data;
   renderMemberHeader(data.project, data.phase);
   renderMemberSelect();
-  $("#member-copilot-mode").textContent = "待提问";
-  $("#member-copilot-output").textContent = "可以询问当前任务的交付要求或上游进展。";
   renderMember(data);
+  await loadCopilotHistory("member");
 }
 
 function renderMemberHeader(project, phase) {
@@ -396,6 +396,9 @@ function taskCard(task) {
     .map((item) => item.title);
   const risk = task.top_risk;
   const canAccept = task.status === "evidence_received" && Boolean(evidence);
+  const dl = task.latest_artifact
+    ? `<a class="button subtle tiny" href="/api/artifacts/${esc(task.latest_artifact.id)}/download" download>下载产物</a>`
+    : "";
 
   return `
     <article class="task-card status-${esc(task.status)}">
@@ -432,6 +435,7 @@ function taskCard(task) {
         }
       </div>
       <div class="task-actions">
+        ${dl}
         ${
           canAccept
             ? `<button class="button subtle tiny" data-action="accept-task" data-task-id="${esc(task.id)}">确认通过</button>
@@ -595,7 +599,12 @@ function renderMember(data) {
   const allTasks = data.project_tasks || [];
   if (allTasks.length) {
     html += `<section class="panel" style="margin-top:16px;"><h3>项目全局进展（全员可见）</h3><ul>` +
-      allTasks.map(t => `<li><strong>${esc(t.manifest_key || "")} ${esc(t.title)}</strong>（${esc(t.owner_name || "未分配")}）— ${esc(TASK_LABELS[t.status] || t.status)}${t.latest_artifact ? ` · ${esc(t.latest_artifact.filename)}` : ""}</li>`).join("") +
+      allTasks.map(t => {
+        const artLink = t.latest_artifact
+          ? ` · <a href="/api/artifacts/${esc(t.latest_artifact.id)}/download" download>${esc(t.latest_artifact.filename)}</a>`
+          : "";
+        return `<li><strong>${esc(t.manifest_key || "")} ${esc(t.title)}</strong>（${esc(t.owner_name || "未分配")}）— ${esc(TASK_LABELS[t.status] || t.status)}${artLink}</li>`;
+      }).join("") +
       `</ul></section>`;
   }
   container.innerHTML = html;
@@ -629,6 +638,9 @@ function renderMember(data) {
 function memberTaskCard(task, memberId) {
   const evidence = task.latest_evidence;
   const evidenceState = evidence?.state || "missing";
+  const dl = task.latest_artifact
+    ? `<a class="button subtle" href="/api/artifacts/${esc(task.latest_artifact.id)}/download" download>下载产物</a>`
+    : "";
   return `
     <article class="member-task">
       <div>
@@ -671,6 +683,7 @@ function memberTaskCard(task, memberId) {
         }
       </div>
       <div class="member-task-actions">
+        ${dl}
         <button class="button dark" data-action="submit-artifact" data-task-id="${esc(task.id)}" data-member-id="${esc(memberId)}">提交产物</button>
         <button class="button subtle" data-action="report-blocker" data-task-id="${esc(task.id)}" data-member-id="${esc(memberId)}">请求帮助</button>
       </div>
@@ -818,6 +831,31 @@ async function refreshCurrentView() {
   else await loadMember();
 }
 
+function renderCopilotTurns(kind, turns) {
+  const output = kind === "leader" ? $("#leader-copilot-output") : $("#member-copilot-output");
+  if (!turns || !turns.length) {
+    output.textContent = kind === "leader"
+      ? "我可以基于当前任务、证据状态和风险，给出下一步决策选项。"
+      : "可以询问当前任务的交付要求或全项目上下游进展。";
+    return;
+  }
+  output.innerHTML = turns.slice(-6).map((t) =>
+    `<div style="margin-bottom:8px;"><strong>问：</strong>${esc(t.question)}<br><strong>答：</strong>${esc(t.reply)}</div>`
+  ).join("");
+}
+
+async function loadCopilotHistory(kind) {
+  try {
+    const qs = kind === "member" && state.selectedMemberId
+      ? `?member_id=${encodeURIComponent(state.selectedMemberId)}`
+      : "";
+    const data = await api(`/api/projects/${state.projectId}/copilot/history${qs}`);
+    renderCopilotTurns(kind, data.turns || []);
+  } catch {
+    // ignore
+  }
+}
+
 async function askCopilot(kind) {
   const selected = state.selectedMemberId;
   const isLeader = kind === "leader";
@@ -836,9 +874,9 @@ async function askCopilot(kind) {
       body: JSON.stringify({ message }),
     });
     if (!isLeader && selected !== state.selectedMemberId) return;
-    output.textContent = data.reply;
     mode.textContent = data.mode === "llm" ? "模型回答" : "人工看板";
     input.value = "";
+    await loadCopilotHistory(kind);
   } catch (error) {
     output.textContent = `无法回答：${error.message}`;
   }
@@ -905,7 +943,7 @@ async function loadManualAudit() {
     <div class="task-card">
       <h4>${esc(t.title)} <span class="status-pill">${esc(t.status)}</span></h4>
       <p class="muted">验收约束：${esc((t.acceptance_criteria || []).join("；") || "无")}</p>
-      <p class="muted">最新产物：${esc(t.latest_artifact ? t.latest_artifact.filename : "无")}</p>
+      <p class="muted">最新产物：${t.latest_artifact ? `<a href="/api/artifacts/${esc(t.latest_artifact.id)}/download" download>${esc(t.latest_artifact.filename)}</a>` : "无"}</p>
       <p class="muted">上游 Hook 上下文：${esc((t.upstream_context || []).map(u => `${u.title}(${u.status})`).join("，") || "无")}</p>
       <div class="stack" style="margin-top:8px;">
         <input id="ma-member-${t.id}" placeholder="给成员的友善反馈（可选）" />
