@@ -1,65 +1,63 @@
 from __future__ import annotations
 
-import json
+import logging
 from pathlib import Path
 from typing import Any
 
-from app.agents.compiler import load_manifest
 from app.agents.llm import LLMClient
-from app.agents.prompts import CHECKER_SYSTEM
 from app.config import Settings
 from app.models import (
     CriterionReview,
-    CriterionVerdict,
     EvidenceResult,
     EvidenceState,
+    ReleasePolicy,
+    TaskStatus,
 )
 from app.phases import current_phase
 from app.repository import Repository
+from app.schemas import ManualAuditAction
 
-MAX_CHARS = 14000
+try:
+    from markitdown import MarkItDown
+except ImportError:  # pragma: no cover
+    MarkItDown = None  # type: ignore[assignment]
 
-TEXT_SUFFIXES = {
-    ".md", ".markdown", ".txt", ".rst", ".csv", ".json", ".yaml", ".yml",
-    ".py", ".js", ".ts", ".tsx", ".jsx", ".vue", ".go", ".java", ".c",
-    ".cpp", ".h", ".sql", ".html", ".css", ".sh", ".toml", ".ini",
-}
-
-BINARY_FORMATS = {
-    ".xlsx": "Excel 表格", ".xls": "Excel 表格", ".docx": "Word 文档",
-    ".doc": "Word 文档", ".pptx": "幻灯片", ".pdf": "PDF",
-    ".png": "图片", ".jpg": "图片", ".jpeg": "图片", ".zip": "压缩包",
-}
+logger = logging.getLogger(__name__)
 
 
 class EvidenceChecker:
-    """Read an artifact and write a natural-language report about it.
+    """Artifact-driven Layer 2 node-state reconciler (Tool-Using Audit Agent).
 
-    The checker never accepts, rejects, or emits a verdict/recommendation.
-    Acceptance is recorded separately, by a person reading the report.
+    The model never touches Layer 1 Spec DAG. It reads the artifact against
+    Layer 1 criteria/contracts and Layer 2 upstream context, then invokes
+    control-plane tools: notify_member, report_to_leader, update_task_node_state.
+    When no model is available, it falls back to Manual Review with equal tools.
     """
 
     def __init__(
-        self, repository: Repository, artifact_dir: Path, llm: LLMClient, settings: Settings
+        self,
+        repository: Repository,
+        llm: LLMClient,
+        settings: Settings,
+        hook_dispatcher: Any = None,
     ):
         self.repo = repository
-        self.artifact_dir = artifact_dir
         self.llm = llm
         self.settings = settings
+        self.hook_dispatcher = hook_dispatcher
 
-    # ------------------------------------------------------------------ public
     def read_latest(self, project_id: str) -> list[dict[str, Any]]:
         project = self.repo.require_project(project_id)
-        manifest = load_manifest(project)
+        tasks = self.repo.list_tasks(project_id)
+        manifest = project.get("manifest") or {}
         results: list[dict[str, Any]] = []
 
-        for task in self.repo.list_tasks(project_id):
+        for task in tasks:
             artifact = self.repo.latest_artifact(task["id"])
             if not artifact:
                 continue
-            latest = self.repo.latest_evidence(task["id"])
-            if latest and latest["artifact_id"] == artifact["id"]:
-                results.append(latest)
+            existing = self.repo.latest_evidence(task["id"])
+            if existing and existing["artifact_id"] == artifact["id"]:
                 continue
 
             result = self.read_artifact(project, task, artifact, manifest)
@@ -71,24 +69,19 @@ class EvidenceChecker:
                 summary=result.summary,
                 report=result.report,
                 model=result.model,
-                reviews=[review.model_dump(mode="json") for review in result.reviews],
+                reviews=[review.model_dump() for review in result.reviews],
             )
-            if result.state == EvidenceState.REVIEWED and task["status"] not in {"blocked", "accepted"}:
-                self.repo.update_task(task["id"], status="evidence_received")
             self.repo.add_event(
                 project_id=project_id,
                 event_type="evidence.reported",
-                actor="agent:evidence-checker",
+                actor="agent:audit-agent",
                 payload={
                     "task_id": task["id"],
                     "artifact_id": artifact["id"],
                     "state": result.state.value,
+                    "manual_review_required": result.manual_review_required,
+                    "actions_taken": result.actions_taken,
                     "model": result.model,
-                    "unmet": [
-                        review.criterion
-                        for review in result.reviews
-                        if review.verdict == CriterionVerdict.NOT_MET
-                    ],
                 },
             )
             results.append(record)
@@ -99,66 +92,307 @@ class EvidenceChecker:
         project: dict[str, Any],
         task: dict[str, Any],
         artifact: dict[str, Any],
-        manifest=None,
+        manifest: dict[str, Any] | None = None,
     ) -> EvidenceResult:
         content, unreadable_reason = self._read_content(artifact)
         if content is None:
-            return EvidenceResult(
-                artifact_id=artifact["id"],
-                task_id=task["id"],
-                state=EvidenceState.RECEIVED,
-                summary=f"已收到 {artifact['filename']}，但内容无法读取：{unreadable_reason}",
-                report=(
-                    f"### 读取情况\n\n{artifact['filename']} 已经收到，但模型读不到里面的内容："
-                    f"{unreadable_reason}\n\n"
-                    "这不影响该文件作为交付记录存在，只是暂时无法据此写出对照判据的意见。"
-                    "如果可以，请补充一份文字说明（做了什么、结论是什么、哪些地方还没做），"
-                    "或者把关键内容导出成文本再交一次。"
-                ),
-                reviews=[],
-                model="",
+            return self._manual_fallback(
+                project=project,
+                task=task,
+                artifact=artifact,
+                reason=f"内容暂无法由模型直接读取：{unreadable_reason}",
             )
 
-        prompt = self._build_prompt(project, task, artifact, content, unreadable_reason, manifest)
+        if not self.llm.enabled:
+            return self._manual_fallback(
+                project=project,
+                task=task,
+                artifact=artifact,
+                reason="当前未配置可用模型，已转入人工审核台。",
+            )
+
+        prompt = self._build_prompt(project, task, artifact, content, manifest)
         payload = self.llm.json(
             system=self._system(),
             user=prompt,
             schema_hint={
-                "report": "string，多段自然语言报告，引用产物原文",
+                "report": "string，基于产物原文的审计报告",
                 "reviews": [
                     {
-                        "criterion": "string，照抄验收项",
-                        "verdict": "met | partial | not_met | unclear",
-                        "quote": "string，产物中的原文片段",
-                        "comment": "string，为什么这样读",
+                        "criterion": "string，验收项",
+                        "quote": "string，产物原文片段",
+                        "comment": "string，对齐情况说明",
+                    }
+                ],
+                "tool_calls": [
+                    {
+                        "tool": "notify_member | report_to_leader | update_task_node_state",
+                        "message": "string（notify_member / report_to_leader 时填写）",
+                        "needs_intervention": "boolean（report_to_leader 时填写）",
+                        "new_status": "in_progress | needs_revision | accepted | evidence_received（update_task_node_state 时填写）",
+                        "progress_summary": "string（update_task_node_state 时填写）",
                     }
                 ],
             },
         )
+        if not payload:
+            return self._manual_fallback(
+                project=project,
+                task=task,
+                artifact=artifact,
+                reason="模型未返回有效结构化审计结果，已转入人工审核台。",
+            )
 
-        if payload:
-            return self._from_payload(project, task, artifact, payload)
+        return self._execute_agent_payload(project, task, artifact, payload)
 
-        fallback = self.llm.text(system=self._system(), user=prompt)
+    def apply_manual_audit(
+        self,
+        *,
+        project_id: str,
+        task_id: str,
+        action: ManualAuditAction,
+    ) -> dict[str, Any]:
+        """Execute equal-capability actions from the Manual Audit Web UI."""
+        project = self.repo.require_project(project_id)
+        task = self.repo.require_task(task_id)
+        artifact = self.repo.latest_artifact(task_id)
+        executed: list[dict[str, Any]] = []
+
+        if action.notify_member_message.strip():
+            self._tool_notify_member(
+                project_id=project_id,
+                task=task,
+                message=action.notify_member_message.strip(),
+                actor="human:manual-reviewer",
+            )
+            executed.append({"tool": "notify_member", "message": action.notify_member_message.strip()})
+
+        if action.report_to_leader_message.strip():
+            self._tool_report_to_leader(
+                project_id=project_id,
+                task=task,
+                message=action.report_to_leader_message.strip(),
+                needs_intervention=True,
+                actor="human:manual-reviewer",
+            )
+            executed.append({"tool": "report_to_leader", "message": action.report_to_leader_message.strip()})
+
+        if action.new_status:
+            updated_status = self._tool_update_node_state(
+                project_id=project_id,
+                task=task,
+                new_status=action.new_status,
+                progress_summary=action.progress_summary,
+                allow_leader_gate=True,
+                actor="human:manual-reviewer",
+            )
+            executed.append({"tool": "update_task_node_state", "status": updated_status})
+
+        latest_ev = self.repo.latest_evidence(task_id)
+        if latest_ev and action.new_status:
+            ev_state = (
+                EvidenceState.ACCEPTED
+                if action.new_status == TaskStatus.ACCEPTED.value
+                else EvidenceState.REVISE_REQUESTED
+                if action.new_status == TaskStatus.NEEDS_REVISION.value
+                else EvidenceState.REVIEWED
+            )
+            self.repo.set_evidence_state(latest_ev["id"], ev_state.value)
+
+        return {
+            "task": self.repo.require_task(task_id),
+            "artifact": artifact,
+            "actions_taken": executed,
+        }
+
+    # ------------------------------------------------------------ tool execution
+    def _execute_agent_payload(
+        self,
+        project: dict[str, Any],
+        task: dict[str, Any],
+        artifact: dict[str, Any],
+        payload: dict[str, Any],
+    ) -> EvidenceResult:
+        report = str(payload.get("report") or "").strip()
+        reviews = [
+            CriterionReview(
+                criterion=str(item.get("criterion", "")).strip(),
+                quote=str(item.get("quote", "")).strip(),
+                comment=str(item.get("comment", "")).strip(),
+            )
+            for item in (payload.get("reviews") or [])
+            if isinstance(item, dict) and item.get("criterion")
+        ]
+        tool_calls = payload.get("tool_calls") or []
+        executed: list[dict[str, Any]] = []
+        final_ev_state = EvidenceState.REVIEWED
+
+        for call in tool_calls:
+            if not isinstance(call, dict):
+                continue
+            tool = str(call.get("tool") or "").strip()
+            if tool == "notify_member" and call.get("message"):
+                msg = str(call["message"]).strip()
+                self._tool_notify_member(
+                    project_id=project["id"],
+                    task=task,
+                    message=msg,
+                    actor="agent:audit-agent",
+                )
+                executed.append({"tool": "notify_member", "message": msg})
+            elif tool == "report_to_leader" and call.get("message"):
+                msg = str(call["message"]).strip()
+                needs = bool(call.get("needs_intervention", False))
+                self._tool_report_to_leader(
+                    project_id=project["id"],
+                    task=task,
+                    message=msg,
+                    needs_intervention=needs,
+                    actor="agent:audit-agent",
+                )
+                executed.append({"tool": "report_to_leader", "message": msg, "needs_intervention": needs})
+            elif tool == "update_task_node_state" and call.get("new_status"):
+                requested = str(call["new_status"]).strip()
+                summary = str(call.get("progress_summary") or "").strip()
+                actual = self._tool_update_node_state(
+                    project_id=project["id"],
+                    task=task,
+                    new_status=requested,
+                    progress_summary=summary,
+                    allow_leader_gate=False,
+                    actor="agent:audit-agent",
+                )
+                executed.append({"tool": "update_task_node_state", "requested": requested, "actual": actual})
+                if actual == TaskStatus.ACCEPTED.value:
+                    final_ev_state = EvidenceState.ACCEPTED
+                elif actual == TaskStatus.NEEDS_REVISION.value:
+                    final_ev_state = EvidenceState.REVISE_REQUESTED
+
+        first_line = next((line.strip("# ").strip() for line in report.splitlines() if line.strip()), "")
+        summary = first_line[:160] or f"已完成 {artifact['filename']} 审计并同步执行状态。"
         return EvidenceResult(
             artifact_id=artifact["id"],
             task_id=task["id"],
-            state=EvidenceState.RECEIVED,
-            summary=f"{artifact['filename']} 已收到，尚未生成审读意见。",
-            report=fallback
-            or (
-                "### 尚未生成审读意见\n\n"
-                "当前没有可用的模型，所以这份产物还没有被读过。"
-                "它既不算通过，也不算不通过——只是还没人（或模型）看过。"
-            ),
+            state=final_ev_state,
+            summary=summary,
+            report=report,
+            reviews=reviews,
+            actions_taken=executed,
+            manual_review_required=False,
+            model=self.settings.llm_model,
+        )
+
+    def _tool_notify_member(
+        self, *, project_id: str, task: dict[str, Any], message: str, actor: str
+    ) -> None:
+        self.repo.add_event(
+            project_id=project_id,
+            event_type="audit.member_notified",
+            actor=actor,
+            payload={
+                "task_id": task["id"],
+                "owner_id": task.get("owner_id"),
+                "message": message,
+            },
+        )
+
+    def _tool_report_to_leader(
+        self,
+        *,
+        project_id: str,
+        task: dict[str, Any],
+        message: str,
+        needs_intervention: bool,
+        actor: str,
+    ) -> None:
+        self.repo.add_event(
+            project_id=project_id,
+            event_type="audit.leader_reported",
+            actor=actor,
+            payload={
+                "task_id": task["id"],
+                "needs_intervention": needs_intervention,
+                "message": message,
+            },
+        )
+
+    def _tool_update_node_state(
+        self,
+        *,
+        project_id: str,
+        task: dict[str, Any],
+        new_status: str,
+        progress_summary: str,
+        allow_leader_gate: bool,
+        actor: str,
+    ) -> str:
+        policy = task.get("release_policy") or ReleasePolicy.AUTO_PASS.value
+        actual = new_status
+        if new_status == TaskStatus.ACCEPTED.value and policy == ReleasePolicy.LEADER_GATE.value and not allow_leader_gate:
+            actual = TaskStatus.EVIDENCE_RECEIVED.value
+            self._tool_report_to_leader(
+                project_id=project_id,
+                task=task,
+                message=f"「{task['title']}」已通过 Agent 审计，但该节点设为组长终审（leader_gate），请组长签字放行。",
+                needs_intervention=True,
+                actor=actor,
+            )
+
+        valid_statuses = {s.value for s in TaskStatus}
+        if actual not in valid_statuses:
+            actual = TaskStatus.EVIDENCE_RECEIVED.value
+
+        self.repo.update_task(task["id"], status=actual)
+        self.repo.add_event(
+            project_id=project_id,
+            event_type="dag.node_state_updated",
+            actor=actor,
+            payload={
+                "task_id": task["id"],
+                "old_status": task.get("status"),
+                "new_status": actual,
+                "progress_summary": progress_summary,
+            },
+        )
+        if self.hook_dispatcher is not None:
+            self.hook_dispatcher(project_id, task["id"], progress_summary or f"状态更新为 {actual}")
+        return actual
+
+    def _manual_fallback(
+        self,
+        *,
+        project: dict[str, Any],
+        task: dict[str, Any],
+        artifact: dict[str, Any],
+        reason: str,
+    ) -> EvidenceResult:
+        self.repo.update_task(task["id"], status=TaskStatus.EVIDENCE_RECEIVED.value)
+        return EvidenceResult(
+            artifact_id=artifact["id"],
+            task_id=task["id"],
+            state=EvidenceState.MANUAL_REVIEW_REQUIRED,
+            summary=f"已收到 {artifact['filename']}，等待人工审核：{reason}",
+            report=f"### 待人工审核\n\n{reason}\n\n请在人工审核台中查看产物原文、向成员/组长发消息并更新节点状态。",
             reviews=[],
-            model=self.settings.llm_model if self.llm.enabled else "",
+            actions_taken=[],
+            manual_review_required=True,
+            model="",
         )
 
     # ----------------------------------------------------------------- helpers
     def _system(self) -> str:
         phase = current_phase(self.settings)
-        return f"{CHECKER_SYSTEM}\n\n{phase.briefing()}"
+        return (
+            "你是 TeamPlane 的 CI/CD 审计 Agent。你只能读取第一层 Spec（任务目标、验收约束、边契约）"
+            "并通过工具更新第二层执行状态与通知，绝不能篡改第一层 Spec。\n"
+            f"当前项目阶段：{phase.label}。\n"
+            "行为准则：\n"
+            "1. 成员经常提交阶段性半成品，请根据实质进度灵活调用工具："
+            "可调用 notify_member 给出友善、对事不对人、无任何人格评价的反馈；\n"
+            "2. 如需组长关注或遇到卡点/契约冲突，调用 report_to_leader 给出简明犀利的事实摘要；\n"
+            "3. 调用 update_task_node_state 更新第二层节点状态（in_progress / needs_revision / accepted / evidence_received）；\n"
+            "4. 只输出合法 JSON。"
+        )
 
     def _build_prompt(
         self,
@@ -166,167 +400,43 @@ class EvidenceChecker:
         task: dict[str, Any],
         artifact: dict[str, Any],
         content: str,
-        note: str,
-        manifest,
+        manifest: dict[str, Any] | None,
     ) -> str:
         criteria = task.get("acceptance_criteria") or []
-        contracts = []
-        if manifest and task.get("output_contract_id"):
-            contract = next(
-                (item for item in manifest.contracts if item.id == task["output_contract_id"]),
-                None,
-            )
-            if contract:
-                contracts.append(
-                    f"- 契约 {contract.id}（{contract.name}）：下游需要字段 "
-                    f"{', '.join(contract.required_fields) or '未指定'}，格式 {contract.format}"
-                )
-
-        upstream = task.get("dependencies") or []
-        expected = [
-            f"{item.get('title', '')}（{item.get('artifact_kind', 'document')}）"
-            for item in (task.get("expected_artifacts") or [])
-        ]
-        submitted = [
-            f"{item['filename']} v{item['version']}"
-            for item in self.repo.list_artifacts(task["id"])
-        ]
-        excerpt = content[:MAX_CHARS]
-        truncated = len(content) > MAX_CHARS
-
+        upstream_ctx = task.get("upstream_context") or []
         return (
-            f"## 任务\n{task['title']}\n{task.get('description', '')}\n\n"
-            f"## 验收项（逐条回应，不要合并）\n"
-            + ("\n".join(f"{index + 1}. {item}" for index, item in enumerate(criteria)) or "（未声明）")
-            + "\n\n"
-            + (f"## 声明的交付物清单\n{', '.join(expected)}\n" if expected else "")
-            + (f"## 已提交产物历史\n{', '.join(submitted)}\n\n" if submitted else "\n")
-            + ("## 上下游契约\n" + "\n".join(contracts) + "\n\n" if contracts else "")
-            + (f"## 上游任务\n{', '.join(upstream)}\n\n" if upstream else "")
-            + f"## 本次审读产物\n文件名：{artifact['filename']}（类型 {artifact['kind']}）\n"
-            + (f"读取说明：{note}\n" if note else "")
-            + f"\n```\n{excerpt}\n```\n"
-            + (f"\n（内容较长，只截取了前 {MAX_CHARS} 字；请说明你的判断可能受此限制。）\n" if truncated else "")
-            + "\n## 输出要求\n"
-            "- report：写给成员和组长看的自然语言审读报告。先说这份产物现在能支撑什么，再说缺什么。"
-            "引用原文说明你依据的是哪一段，不要替人做决定。\n"
-            "- reviews：每条验收项一条，verdict 只能是 met/partial/not_met/unclear，"
-            "quote 必须是产物里真实存在的原文，找不到就留空并在 comment 里说明。\n"
-            "- 不要评价成员本人，不要猜测他投入了多少时间。\n"
+            f"项目：{project['title']}\n"
+            f"任务：{task['title']}（放行策略：{task.get('release_policy', 'auto_pass')}）\n"
+            f"任务描述：{task.get('description', '')}\n"
+            f"验收约束：{criteria}\n"
+            f"上游上下文快照：{upstream_ctx}\n"
+            f"产物文件名：{artifact['filename']}（v{artifact.get('version', 1)}）\n"
+            f"产物内容：\n{content[:12000]}"
         )
-
-    def _from_payload(
-        self,
-        project: dict[str, Any],
-        task: dict[str, Any],
-        artifact: dict[str, Any],
-        payload: dict[str, Any],
-    ) -> EvidenceResult:
-        raw_reviews = payload.get("reviews") or []
-        reviews: list[CriterionReview] = []
-        for item in raw_reviews:
-            if not isinstance(item, dict) or not item.get("criterion"):
-                continue
-            verdict_raw = str(item.get("verdict", "unclear")).lower()
-            verdict = (
-                CriterionVerdict(verdict_raw)
-                if verdict_raw in set(CriterionVerdict)
-                else CriterionVerdict.UNCLEAR
-            )
-            reviews.append(
-                CriterionReview(
-                    criterion=str(item["criterion"])[:300],
-                    verdict=verdict,
-                    quote=str(item.get("quote", ""))[:500],
-                    comment=str(item.get("comment", ""))[:800],
-                )
-            )
-
-        report = str(payload.get("report", "")).strip()
-        if not report:
-            report = "模型没有写出报告正文；请人工判断这份产物。"
-
-        return EvidenceResult(
-            artifact_id=artifact["id"],
-            task_id=task["id"],
-            state=EvidenceState.REVIEWED,
-            summary=self._summarize(report, len(reviews)),
-            report=report,
-            reviews=reviews,
-            model=self.settings.llm_model,
-        )
-
-    @staticmethod
-    def _summarize(report: str, review_count: int) -> str:
-        head = " ".join(report.replace("\n", " ").split())
-        head = head[:120] + ("…" if len(head) > 120 else "")
-        return f"[{review_count} 条审读意见] {head}"
 
     def _read_content(self, artifact: dict[str, Any]) -> tuple[str | None, str]:
-        """Return (text, note). ``text`` is None when the model cannot read it."""
-        path = artifact.get("content_path")
-        if not path:
-            uri = artifact.get("external_uri")
-            return None, f"这是一个外部链接（{uri}），模型无法访问链接里的内容"
-
-        file_path = Path(path)
+        path_str = artifact.get("content_path")
+        if not path_str:
+            return None, "仅提交了外部 URI，无本地文件内容"
+        file_path = Path(path_str)
         if not file_path.exists():
-            return None, "登记的文件已经不在服务器上"
-
-        suffix = file_path.suffix.lower()
-        if suffix in BINARY_FORMATS:
+            return None, "产物文件不存在"
+        try:
+            text = file_path.read_text(encoding="utf-8")
+            return text, ""
+        except UnicodeDecodeError:
             extracted = self._extract_with_markitdown(file_path)
             if extracted:
-                return extracted, f"已通过文档转换读取 {BINARY_FORMATS[suffix]}（{suffix}）正文"
-            return None, (
-                f"这是{BINARY_FORMATS[suffix]}（{suffix}），当前环境未启用二进制解析；"
-                "需要导出为文本或补充一段文字说明"
-            )
-        if suffix and suffix not in TEXT_SUFFIXES:
-            return None, f"未知的二进制格式（{suffix}），无法按文本读取"
-
-        try:
-            text = file_path.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            return None, f"读取失败：{exc}"
-
-        if not text.strip():
-            return None, "文件是空的"
-        return text, ""
+                return extracted, ""
+            return None, "二进制文件暂无法自动解析为文本"
 
     @staticmethod
     def _extract_with_markitdown(file_path: Path) -> str | None:
-        try:
-            from markitdown import MarkItDown  # type: ignore[import-not-found]
-        except ImportError:
+        if MarkItDown is None:
             return None
         try:
             result = MarkItDown().convert(str(file_path))
-            text = (getattr(result, "text_content", None) or "").strip()
+            text = (result.text_content or "").strip()
             return text or None
         except Exception:
             return None
-
-
-def describe_reviews(reviews: list[dict[str, Any]]) -> str:
-    """Render stored reviews as a short text block for the delivery package."""
-    if not reviews:
-        return "（无逐条意见）"
-    lines = []
-    for item in reviews:
-        lines.append(
-            f"- [{item.get('verdict', 'unclear')}] {item.get('criterion', '')}\n"
-            f"  {item.get('comment', '')}"
-            + (f"\n  引用：{item['quote'][:160]}" if item.get("quote") else "")
-        )
-    return "\n".join(lines)
-
-
-def load_reviews(evidence: dict[str, Any]) -> list[dict[str, Any]]:
-    raw = evidence.get("reviews")
-    if isinstance(raw, list):
-        return raw
-    try:
-        return json.loads(evidence.get("reviews_json") or "[]")
-    except json.JSONDecodeError:
-        return []
