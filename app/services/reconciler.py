@@ -69,7 +69,10 @@ class Reconciler:
                 "note": note,
             }
             existing_ctx.append(snapshot)
-            self.repo.update_task(downstream["id"], upstream_context=existing_ctx)
+            updates: dict[str, Any] = {"upstream_context": existing_ctx}
+            if self.repo.latest_artifact(downstream["id"]):
+                updates["projection_stale"] = 1
+            self.repo.update_task(downstream["id"], **updates)
             self.repo.add_event(
                 project_id=project_id,
                 event_type="dag.hook.propagated",
@@ -237,6 +240,8 @@ class Reconciler:
             if change.get("new_release_policy") is not None:
                 updates["release_policy"] = change["new_release_policy"]
             if updates:
+                if data.get("action") != "force_approve" and self.repo.latest_artifact(tid):
+                    updates["projection_stale"] = 1
                 self.repo.update_task(tid, **updates)
                 changed_ids.append(tid)
 
