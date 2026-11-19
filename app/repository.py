@@ -269,14 +269,13 @@ class Repository:
         sha256: str,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        version = len(self.list_artifacts(task_id)) + 1
         artifact_id = new_id("art")
         self._write(
             """
             INSERT INTO artifacts
               (id, project_id, task_id, member_id, filename, kind, content_path,
                external_uri, sha256, version, metadata_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(version),0)+1 FROM artifacts WHERE task_id=?), ?, ?)
             """,
             (
                 artifact_id,
@@ -288,12 +287,23 @@ class Repository:
                 content_path,
                 external_uri,
                 sha256,
-                version,
+                task_id,
                 dumps(metadata or {}),
                 iso(),
             ),
         )
         return self.require_artifact(artifact_id)
+
+    shared_sample_sql = """SELECT * FROM artifacts WHERE task_id = ?
+        AND json_extract(metadata_json, '$.share_sample') = 1
+        ORDER BY version DESC, rowid DESC LIMIT 1"""
+
+    def latest_shared_sample(self, task_id):
+        return self._one(self.shared_sample_sql, (task_id,))
+
+    def handoff_check(self, artifact_id, task_id):
+        return self._one("SELECT * FROM handoff_checks WHERE artifact_id=? AND target_id=?",
+                         (artifact_id, task_id))
 
     def require_artifact(self, artifact_id: str) -> dict[str, Any]:
         artifact = self._one("SELECT * FROM artifacts WHERE id = ?", (artifact_id,))

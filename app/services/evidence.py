@@ -81,7 +81,7 @@ class EvidenceChecker:
                 model=result.model,
                 reviews=[review.model_dump(mode="json") for review in result.reviews],
             )
-            if result.state == EvidenceState.REVIEWED:
+            if result.state == EvidenceState.REVIEWED and task["status"] not in {"blocked", "accepted"}:
                 self.repo.update_task(task["id"], status="evidence_received")
             self.repo.add_event(
                 project_id=project_id,
@@ -131,7 +131,7 @@ class EvidenceChecker:
 
         prompt = self._build_prompt(project, task, artifact, content, unreadable_reason, manifest)
         payload = self.llm.json(
-            system=self._system(),
+            system=self._system(project),
             user=prompt,
             schema_hint={
                 "report": "string，多段自然语言报告，引用产物原文",
@@ -139,7 +139,7 @@ class EvidenceChecker:
                 "reviews": [
                     {
                         "criterion": "string，照抄验收项",
-                        "verdict": "met | partial | not_met | unclear",
+                        "verdict": "met | partial | not_met | unclear | not_applicable",
                         "quote": "string，产物中的原文片段",
                         "comment": "string，为什么这样读",
                     }
@@ -151,7 +151,7 @@ class EvidenceChecker:
             return self._from_payload(project, task, artifact, payload)
 
         # Model unavailable or unparsable: say so instead of inventing a verdict.
-        fallback = self.llm.text(system=self._system(), user=prompt)
+        fallback = self.llm.text(system=self._system(project), user=prompt)
         return EvidenceResult(
             artifact_id=artifact["id"],
             task_id=task["id"],
@@ -169,8 +169,8 @@ class EvidenceChecker:
         )
 
     # ----------------------------------------------------------------- helpers
-    def _system(self) -> str:
-        phase = current_phase(self.settings)
+    def _system(self, project) -> str:
+        phase = current_phase(self.settings, project)
         return f"{CHECKER_SYSTEM}\n\n{phase.briefing()}"
 
     def _build_prompt(
@@ -196,14 +196,6 @@ class EvidenceChecker:
                 )
 
         upstream = task.get("dependencies") or []
-        expected = [
-            f"{item.get('title', '')}（{item.get('artifact_kind', 'document')}）"
-            for item in (task.get("expected_artifacts") or [])
-        ]
-        submitted = [
-            f"{item['filename']} v{item['version']}"
-            for item in self.repo.list_artifacts(task["id"])
-        ]
         excerpt = content[:MAX_CHARS]
         truncated = len(content) > MAX_CHARS
 
@@ -212,20 +204,20 @@ class EvidenceChecker:
             f"## 验收项（逐条回应，不要合并）\n"
             + ("\n".join(f"{index + 1}. {item}" for index, item in enumerate(criteria)) or "（未声明）")
             + "\n\n"
-            + (f"## 声明的交付物清单\n{', '.join(expected)}\n" if expected else "")
-            + (f"## 已提交产物历史\n{', '.join(submitted)}\n\n" if submitted else "\n")
             + ("## 上下游契约\n" + "\n".join(contracts) + "\n\n" if contracts else "")
             + (f"## 上游任务\n{', '.join(upstream)}\n\n" if upstream else "")
-            + f"## 本次审读产物\n文件名：{artifact['filename']}（类型 {artifact['kind']}）\n"
+            + f"## 产物\n文件名：{artifact['filename']}（类型 {artifact['kind']}）\n"
             + (f"读取说明：{note}\n" if note else "")
             + f"\n```\n{excerpt}\n```\n"
             + (f"\n（内容较长，只截取了前 {MAX_CHARS} 字；请说明你的判断可能受此限制。）\n" if truncated else "")
             + "\n## 输出要求\n"
             "- report：写给这位成员看的报告。先说这份产物现在能支撑什么，再说缺什么。"
+            "数据样例无法证明代码没有空实现。与当前产物类型无关的验收项请用 not_applicable 并说明原因。"
+            "字段名须精确匹配，单位未知时请作者核实。给作者和接收人各一个可执行动作。"
             "引用原文说明你依据的是哪一段，不要只给结论。\n"
             "- recommendation：accept（可以进入人工确认）/ revise（建议再改一版）/ "
             "need_more_info（信息不足，需要作者补充说明）。\n"
-            "- reviews：每条验收项一条，verdict 只能是 met/partial/not_met/unclear，"
+            "- reviews：每条验收项一条，verdict 只能是 met/partial/not_met/unclear/not_applicable，"
             "quote 必须是产物里真实存在的原文，找不到就留空并在 comment 里说明。\n"
             "- 不要评价成员本人，不要猜测他投入了多少时间。"
             "没有找到某条证据，只说“这份产物里没有看到”，不要说“没做”。\n"
@@ -329,17 +321,9 @@ class EvidenceChecker:
         try:
             result = MarkItDown().convert(str(file_path))
             text = (getattr(result, "text_content", None) or "").strip()
-            # markitdown emits Markdown, so "user_id" comes back as "user\_id".
-            # Undo the escaping that would otherwise distort quoted field names
-            # in the report and look like a rendering bug to the reader.
-            for escaped, plain in _MARKDOWN_ESCAPES:
-                text = text.replace(escaped, plain)
             return text or None
         except Exception:
             return None
-
-
-_MARKDOWN_ESCAPES = (("\\_", "_"), ("\\*", "*"), ("\\[", "["), ("\\]", "]"), ("\\#", "#"))
 
 
 def describe_reviews(reviews: list[dict[str, Any]]) -> str:

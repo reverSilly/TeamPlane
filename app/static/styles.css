@@ -339,3 +339,20 @@ footer { width: min(1420px, calc(100% - 48px)); margin: 22px auto 0; padding: 17
   .panel-foot { flex-direction: column; gap: 4px; }
   footer { flex-direction: column; gap: 5px; }
 }
+
+[hidden] { display: none !important; }
+.notice-text, .handoff pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.handoff { border-left: 3px solid #276d57; margin-bottom: 12px; }
+.handoff form { display:grid; gap:8px; margin-top:12px; }
+.handoff label { display:grid; gap:4px; }
+.handoff label:has(input[type=checkbox]) { display:block; }
+.handoff input[type=checkbox] { width:auto; }
+.handoff pre { max-height:15rem; overflow:auto; }
+
+.member-task .handoff { grid-column:1/-1; min-width:0; padding:16px; font-size:13px; background:var(--card-soft); }
+.handoff details { margin:8px 0; }
+.handoff summary, .risk-group summary { cursor:pointer; }
+.handoff pre { background:white; padding:12px; border:1px solid var(--line); border-radius:8px; }
+.handoff form { max-width:38rem; }
+.handoff select, .handoff input:not([type=checkbox]) { padding:8px; border:1px solid var(--line); border-radius:6px; }
+.risk-group summary { padding:9px; font-weight:600; }

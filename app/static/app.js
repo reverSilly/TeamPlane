@@ -30,14 +30,30 @@ const VERDICT_LABELS = {
   met: "能看到证据",
   partial: "部分看到",
   not_met: "没看到",
-  unclear: "说不清",
+  unclear: "证据不足",
+  not_applicable: "本次产物不适用",
 };
+
+const UI_TERMS = {
+  blocked: "任务受阻", overdue: "已过截止时间", no_evidence: "尚无提交",
+  evidence_unclear: "交付说明待补充", contract_mismatch: "接口字段不一致",
+  upstream_block: "上游依赖受阻", workload: "工作量提醒", scope_drift: "任务范围变化",
+  other: "其他提醒", critical: "紧急", high: "高风险", watch: "需关注", info: "提示",
+  member_note: "成员说明", checker_recommendation: "审读建议", checker_state: "审读状态",
+  checker_summary: "审读摘要", blocked_by: "依赖的待验收任务", need_more_info: "需补充信息",
+  revise: "建议修订", due: "截止时间", ...TASK_LABELS,
+};
+
+function readable(value) {
+  return String(value ?? "").replace(/[A-Za-z_][A-Za-z_0-9]*/g, word =>
+    Object.hasOwn(UI_TERMS, word) ? UI_TERMS[word] : word);
+}
 
 function renderReviews(evidence) {
   if (!evidence) return "";
   const reviews = evidence.reviews || [];
   const report = evidence.report
-    ? `<div class="audit-report">${esc(evidence.report).replace(/\n/g, "<br>")}</div>`
+    ? `<div class="audit-report">${esc(readable(evidence.report)).replace(/\n/g, "<br>")}</div>`
     : "";
   const rows = reviews
     .map(
@@ -45,7 +61,7 @@ function renderReviews(evidence) {
         `<div class="audit-check ${esc(review.verdict)}">
           <strong>${esc(review.criterion)}</strong>
           <span class="verdict">${esc(VERDICT_LABELS[review.verdict] || review.verdict)}</span>
-          <div>${esc(review.comment || "")}</div>
+          <div>${esc(readable(review.comment))}</div>
           ${review.quote ? `<blockquote>${esc(review.quote)}</blockquote>` : ""}
         </div>`
     )
@@ -63,9 +79,10 @@ const PROJECT_LABELS = {
 };
 
 const EVENT_LABELS = {
+  "handoff.checked": "成员已回填交接结果",
   "project.seeded": "演示项目已加载",
-  "manifest.compiled": "Manifest 已编译",
-  "manifest.approved": "Manifest 已批准",
+  "manifest.compiled": "任务计划已生成",
+  "manifest.approved": "任务计划已批准",
   "assignment.proposed": "分工方案已生成",
   "assignment.approved": "分工已下发",
   "artifact.received": "收到新产物",
@@ -73,12 +90,13 @@ const EVENT_LABELS = {
   "risk.detected": "发现风险",
   "risk.resolved": "风险已解除",
   "intervention.created": "已生成沟通动作",
+  "intervention.acknowledged": "成员已确认消息",
   "replan.proposed": "重规划建议",
   "replan.decided": "重规划已决定",
   "blocker.reported": "成员报告阻塞",
   "task.accepted": "任务已验收",
-  "workflow.completed": "调谐循环完成",
-  "workflow.failed": "调谐循环失败",
+  "workflow.completed": "项目检查完成",
+  "workflow.failed": "项目检查失败",
   "member.joined": "成员加入",
   "assignment.edited": "分工已调整",
   "project.created": "项目已创建",
@@ -145,7 +163,7 @@ function setBusy(busy, text = "运行中…") {
   button.disabled = busy;
   button.innerHTML = busy
     ? `<span class="button-dot"></span>${esc(text)}`
-    : '<span class="button-dot"></span>运行 Agent 调谐';
+    : '<span class="button-dot"></span>检查项目进展';
 }
 
 async function init() {
@@ -191,11 +209,40 @@ function bindEvents() {
     await loadMember();
   });
 
+  document.addEventListener("submit", async (event) => {
+    const form = event.target.closest("form.handoff-check");
+    if (!form) return;
+    event.preventDefault();
+    const button = event.submitter || form.querySelector('[type="submit"]');
+    button.disabled = true;
+    const values = new FormData(form);
+    try {
+      await api(`/api/tasks/${form.dataset.target}/handoffs/${form.dataset.artifact}/check`, {
+        method: "POST",
+        body: JSON.stringify({member_id: state.selectedMemberId, outcome: values.get("outcome"),
+          note: values.get("note"), unblock: values.has("unblock")})
+      });
+      toast("验证结果已记录");
+      await refreshCurrentView();
+    } catch (err) { toast(err.message); }
+    finally { button.disabled = false; }
+  });
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("button[data-action]");
     if (!button) return;
     const action = button.dataset.action;
-    if (action === "submit-artifact") {
+    if (action === "download-sample") {
+      const h = state.member?.handoffs.find(entry => entry.artifact_id === button.dataset.artifact);
+      if (!h || h.sample == null) return;
+      const url = URL.createObjectURL(new Blob([h.sample], {type: "application/octet-stream"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = h.filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } else if (action === "submit-artifact") {
       openArtifact(button.dataset.taskId, button.dataset.memberId);
     } else if (action === "report-blocker") {
       openBlocker(button.dataset.taskId, button.dataset.memberId);
@@ -208,6 +255,29 @@ function bindEvents() {
     }
   });
 
+  $("#artifact-file").addEventListener("change", async (event) => {
+    const picker = event.target;
+    const file = picker.files[0];
+    if (!file) return;
+    const submit = $("#artifact-form [type=submit]");
+    submit.disabled = true;
+    try {
+      const bytes = await file.arrayBuffer();
+      if (file !== picker.files[0]) return;
+      const content = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+      if (content.includes("\0")) throw new Error();
+      $("#artifact-content").value = content;
+      $("#artifact-filename").value = file.name;
+    } catch {
+      if (file === picker.files[0]) {
+        picker.value = "";
+        $("#artifact-content").value = "";
+        toast("无法读取该文件，请选择 UTF-8 文本文件或粘贴正文");
+      }
+    } finally {
+      if (!picker.files[0] || file === picker.files[0]) submit.disabled = false;
+    }
+  });
   $("#artifact-close").addEventListener("click", () => $("#artifact-dialog").close());
   $("#artifact-cancel").addEventListener("click", () => $("#artifact-dialog").close());
   $("#artifact-form").addEventListener("submit", submitArtifact);
@@ -218,6 +288,7 @@ function bindEvents() {
 
 async function switchView(view) {
   state.view = view;
+  $("#run-cycle").hidden = $("#download-link").hidden = view === "member";
   $$(".view-tab").forEach((tab) => tab.classList.toggle("is-active", tab.dataset.view === view));
   $("#leader-view").classList.toggle("is-hidden", view !== "leader");
   $("#member-view").classList.toggle("is-hidden", view !== "member");
@@ -230,10 +301,23 @@ async function switchView(view) {
 
 async function loadLeader() {
   const data = await api(`/api/projects/${state.projectId}/dashboard`);
+  if (state.view !== "leader") return;
   state.leader = data;
   renderHeader(data);
   renderDag(data);
-  renderRisks(data);
+  const handoffs = data.handoffs || [];
+  const related = new Map(handoffs.map(h => [h, []]));
+  const remaining = [];
+  for (const risk of data.risks) {
+    const matches = handoffs.filter(h =>
+      (risk.task_id === h.source_id && risk.kind === "contract_mismatch") ||
+      (risk.task_id === h.target_id && ["blocked", "upstream_block", "contract_mismatch"].includes(risk.kind))
+    );
+    if (matches.length === 1) related.get(matches[0]).push(risk);
+    else remaining.push(risk);
+  }
+  $("#leader-handoffs").innerHTML = handoffs.map(h => renderHandoffs([h], [], related.get(h))).join("");
+  renderRisks({...data, risks: remaining});
   renderMembers(data);
   renderEvents(data);
   renderReplans(data);
@@ -241,19 +325,21 @@ async function loadLeader() {
 
 async function loadMember() {
   if (!state.selectedMemberId) return;
+  const memberId = state.selectedMemberId;
   const data = await api(
     `/api/projects/${state.projectId}/members/${state.selectedMemberId}/workspace`
   );
+  if (memberId !== state.selectedMemberId || state.view !== "member") return;
   state.member = data;
-  renderMemberHeader(data.project);
+  renderMemberHeader(data.project, data.phase);
   renderMemberSelect();
-  $("#member-copilot-mode").textContent = "rules";
+  $("#member-copilot-mode").textContent = "待提问";
   $("#member-copilot-output").textContent =
-    "只需要上传一个最小可检查产物。我可以先做格式与验收项检查。";
+    data.tasks.find(t => t.field_check)?.field_check || "可以询问当前任务的交付要求或上游进展。";
   renderMember(data);
 }
 
-function renderMemberHeader(project) {
+function renderMemberHeader(project, phase) {
   $("#project-title").textContent = project.title;
   $("#project-sub").textContent = project.course || "以可审计产物替代口头进度，把沟通摩擦交给系统。";
   const status = $("#project-status");
@@ -261,10 +347,10 @@ function renderMemberHeader(project) {
   status.className = `status-pill ${project.status === "at_risk" ? "at_risk" : ""}`;
   $("#project-deadline").textContent = fmtDate(project.deadline);
   $("#risk-meta-label").textContent = "数据范围";
-  $("#risk-count").textContent = "仅自己";
-  if (state.leader?.phase) {
+  $("#risk-count").textContent = "我的任务与交接";
+  if (phase) {
     $("#phase-label").textContent =
-      `${state.leader.phase.label.split("（")[0]} · ${state.leader.phase.days_left}天`;
+      `${phase.label} · ${phase.milestone}`;
   }
 }
 
@@ -277,15 +363,16 @@ function renderHeader(data) {
   status.textContent = PROJECT_LABELS[project.status] || project.status;
   status.className = `status-pill ${project.status === "at_risk" ? "at_risk" : ""}`;
   $("#project-deadline").textContent = fmtDate(project.deadline);
-  $("#risk-meta-label").textContent = "开放风险";
+  $("#risk-meta-label").textContent = "未关闭风险记录";
   $("#risk-count").textContent = data.counts.open_risks;
   if (data.phase) {
     $("#phase-label").textContent =
       `${data.phase.label.split("（")[0]} · 剩 ${data.phase.days_left} 天`;
     $("#phase-label").title = data.phase.stance;
   }
-  $("#pending-count").textContent = data.pending_replans + data.counts.open_risks;
-  $("#task-summary").textContent = `${data.counts.tasks} tasks / ${data.counts.accepted} accepted`;
+  $("#pending-count").textContent = (data.handoffs || []).length + " 项交接";
+  $("#decision-count").textContent = data.pending_replans + " 项方案待决定";
+  $("#task-summary").textContent = `共 ${data.counts.tasks} 项 · 已验收 ${data.counts.accepted} 项`;
 }
 
 function renderDag(data) {
@@ -330,7 +417,7 @@ function renderDag(data) {
       <div class="dag-column">
         <div class="dag-column-head">
           <span>STEP ${String(index + 1).padStart(2, "0")}</span>
-          <em>${columnTasks.length} tasks</em>
+          <em>${columnTasks.length} 项</em>
         </div>
         ${columnTasks.map((task) => taskCard(task)).join("")}
       </div>`
@@ -363,7 +450,7 @@ function taskCard(task) {
       </div>
       <div class="task-meta">
         ${dependencies.map((title) => `<span class="tag dep">↳ ${esc(title)}</span>`).join("")}
-        ${risk ? `<span class="tag">⚠ ${esc(risk.kind)}</span>` : ""}
+        ${risk ? `<span class="tag">⚠ ${esc(readable(risk.kind))}</span>` : ""}
       </div>
       <div class="evidence-line">
         <div class="evidence-state ${esc(evidenceState)}">
@@ -371,7 +458,7 @@ function taskCard(task) {
           <span>${evidence && evidence.reviews ? `${evidence.reviews.length} 条意见` : "—"}</span>
         </div>
         <div class="evidence-summary">${esc(
-          evidence?.summary ||
+          readable(evidence?.summary) ||
             (task.latest_artifact
               ? `已收到 ${task.latest_artifact.filename}，等待 Agent 审计。`
               : "尚未收到可审计产物。缺失证据不代表没有投入。")
@@ -390,7 +477,7 @@ function taskCard(task) {
                <button class="button subtle tiny" data-action="revise-task" data-task-id="${esc(task.id)}">退回修改</button>`
             : ""
         }
-        <span class="status-label">DUE ${esc(fmtDate(task.due_at))}</span>
+        <span class="status-label">截止 ${esc(fmtDate(task.due_at))}</span>
       </div>
     </article>`;
 }
@@ -399,18 +486,25 @@ function renderRisks(data) {
   const container = $("#risk-list");
   if (!data.risks.length) {
     container.innerHTML =
-      '<div class="empty-state"><strong>暂无开放风险</strong>运行一次调谐循环，检查证据与依赖。</div>';
+      '<div class="empty-state"><strong>暂无其他风险记录</strong>检查项目进展后可查看最新记录。</div>';
     return;
   }
-  container.innerHTML = data.risks
-    .map(
+  const groups = new Map();
+  for (const risk of data.risks) {
+    const key = risk.task_id || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(risk);
+  }
+  container.innerHTML = [...groups.entries()].map(([id, risks]) => {
+    const task = data.tasks.find(t => t.id === id);
+    return `<details class="risk-group"><summary>${esc(task?.title || "项目整体")} · ${risks.length} 条风险记录</summary>${risks.map(
       (risk) => `
       <article class="risk-card ${esc(risk.level)}">
         <div class="risk-top">
-          <span class="risk-level">${esc(risk.level)}</span>
-          <span class="risk-kind">${esc(risk.kind)}</span>
+          <span class="risk-level">${esc(readable(risk.level))}</span>
+          <span class="risk-kind">${esc(readable(risk.kind))}</span>
         </div>
-        <p>${esc(risk.summary)}</p>
+        <small>最近检查 · ${esc(fmtDate(risk.updated_at || risk.created_at))}</small><p>${esc(readable(risk.summary))}</p>
         <div class="risk-options">
           ${(risk.options || [])
             .slice(0, 3)
@@ -419,7 +513,8 @@ function renderRisks(data) {
         </div>
       </article>`
     )
-    .join("");
+    .join("")}</details>`;
+  }).join("");
 }
 
 function renderMembers(data) {
@@ -431,7 +526,7 @@ function renderMembers(data) {
         <div class="member-row">
           <span class="avatar">${esc(initials(member.name))}</span>
           <div>
-            <div class="member-name">${esc(member.name)} <span class="member-meta">/ ${esc(member.role)}</span></div>
+            <div class="member-name">${esc(member.name)} <span class="member-meta">/ ${esc(member.role === "leader" ? "组长" : member.role === "member" ? "成员" : member.role)}</span></div>
             <div class="load-track"><div class="load-fill ${over ? "over" : ""}" style="width:${ratio * 100}%"></div></div>
           </div>
           <div class="load-number">${member.assigned_hours}/${member.available_hours}h</div>
@@ -469,8 +564,9 @@ function renderEvents(data) {
 
 function eventDetail(event) {
   const payload = event.payload || {};
+  if (event.type === "handoff.checked") return `v${payload.version} · ${payload.outcome === "passed" ? "读取通过" : "读取失败"} · ${payload.note}`;
   if (payload.title) return payload.title;
-  if (payload.kind) return `${payload.kind} · ${payload.level || ""}`;
+  if (payload.kind) return readable(`${payload.kind} · ${payload.level || ""}`);
   if (payload.filename) return payload.filename;
   if (payload.audits !== undefined) {
     return `audits ${payload.audits} · risks ${payload.risks} · notes ${payload.interventions}`;
@@ -485,7 +581,7 @@ function renderReplans(data) {
   const proposals = data.replans || [];
   if (!proposals.length) {
     container.innerHTML =
-      '<div class="empty-state">暂无重规划建议。出现高风险后，Agent 会提出可逆方案，不会自动换人。</div>';
+      '<div class="empty-state">暂无已生成的备选方案。可以运行项目检查更新建议。</div>';
     return;
   }
   container.innerHTML = proposals
@@ -521,7 +617,7 @@ function renderMemberSelect() {
   select.innerHTML = (state.bootstrap?.members || [])
     .map(
       (member) =>
-        `<option value="${esc(member.id)}" ${member.id === state.selectedMemberId ? "selected" : ""}>${esc(member.name)} · ${esc(member.role)}</option>`
+        `<option value="${esc(member.id)}" ${member.id === state.selectedMemberId ? "selected" : ""}>${esc(member.name)} · ${esc(member.role === "leader" ? "组长" : member.role === "member" ? "成员" : member.role)}</option>`
     )
     .join("");
 }
@@ -532,7 +628,7 @@ function renderMember(data) {
     container.innerHTML =
       '<div class="panel empty-state"><strong>当前没有任务</strong>如果这与预期不符，请联系 Leader 检查分工。</div>';
   } else {
-    container.innerHTML = data.tasks.map((task) => memberTaskCard(task, data.member.id)).join("");
+    container.innerHTML = data.tasks.map((task) => memberTaskCard(task, data.member.id, data.handoffs || [])).join("");
   }
 
   const transparency = data.transparency;
@@ -544,6 +640,7 @@ function renderMember(data) {
         .join("")}
     </div>`;
 
+
   const notices = $("#member-notices");
   if (!data.interventions.length) {
     notices.innerHTML = '<div class="empty-state">目前没有与你有关的提醒。</div>';
@@ -553,15 +650,38 @@ function renderMember(data) {
       .map(
         (item) => `
         <div class="notice-card">
-          <span class="notice-meta">L${esc(item.ladder_step)} · ${esc(item.channel)} · ${esc(fmtDate(item.created_at))}</span>
-          ${esc(item.message.split("\n")[0])}
+          <span class="notice-meta">${item.audience === "leader" ? "已同步给组长的摘要" : "发给你的帮助"} · ${esc(fmtDate(item.created_at))}</span>
+          <div class="notice-text">${esc(readable(item.message)).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</div>
         </div>`
       )
       .join("");
   }
 }
 
-function memberTaskCard(task, memberId) {
+function renderHandoffs(entries, tasks, related = []) {
+  return (entries || []).map(h => {
+    const target = tasks.find(t => t.id === h.target_id);
+    const label = !h.check ? "待下游验证" : h.check.outcome === "passed" ? "读取通过" : "读取失败";
+    return `<article class="notice-card handoff"><strong>样例交接 · ${esc(label)}</strong>
+      <p>${esc(h.source)} → ${esc(h.target)}</p>
+      <p><b>${esc(h.filename)} · v${esc(h.version)}</b>　${esc(h.sender)} 提交给 ${esc(h.recipient)}</p>
+      ${h.sample == null ? '<p>未找到本版文件正文，请联系提交人重新共享。</p>' :
+        `<details ${target && !h.check ? "open" : ""}><summary>文件正文</summary><pre>${esc(h.sample)}</pre></details>
+        ${tasks.length ? `<button type="button" class="button subtle tiny" data-action="download-sample" data-artifact="${esc(h.artifact_id)}">下载本版文件</button>` : ""}<p>${esc(h.fields)}</p>`}
+      
+      ${related.length ? `<details><summary>相关任务的风险记录（${related.length}）</summary>${related.map(r =>
+        `<p><small>${esc(fmtDate(r.updated_at || r.created_at))} · ${esc(readable(r.kind))}</small><br>${esc(readable(r.summary))}</p>`).join("")}</details>` : ""}
+      ${h.check ? `<p>验证记录 · ${esc(h.check.note)}</p>` : ""}
+      ${target ? `<form class="handoff-check" data-target="${esc(h.target_id)}" data-artifact="${esc(h.artifact_id)}">
+        <label>实际读取结果<select name="outcome" required>
+        <option value="">请选择</option><option value="passed" ${h.sample == null ? "disabled" : ""}>读取通过</option><option value="failed">读取失败</option></select></label>
+        <label>验证说明<input name="note" maxlength="1000" placeholder="例如：已从新版读取距离 3.2 公里" required></label>
+        ${target.status === "blocked" ? '<label><input type="checkbox" name="unblock"> 读取通过后确认本任务的阻塞已解除</label>' : ""}
+        <button type="submit" class="button dark tiny">保存验证结果</button></form>` : ""}</article>`;
+  }).join("");
+}
+
+function memberTaskCard(task, memberId, handoffs) {
   const evidence = task.latest_evidence;
   const evidenceState = evidence?.state || "missing";
   return `
@@ -609,6 +729,7 @@ function memberTaskCard(task, memberId) {
         <button class="button dark" data-action="submit-artifact" data-task-id="${esc(task.id)}" data-member-id="${esc(memberId)}">提交产物</button>
         <button class="button subtle" data-action="report-blocker" data-task-id="${esc(task.id)}" data-member-id="${esc(memberId)}">请求帮助</button>
       </div>
+      ${renderHandoffs(handoffs.filter(h => h.target_id === task.id || h.source_id === task.id), [task])}
     </article>`;
 }
 
@@ -617,10 +738,13 @@ function openArtifact(taskId, memberId) {
   $("#artifact-title").textContent = task ? `提交：${task.title}` : "提交中间产物";
   $("#artifact-task-id").value = taskId;
   $("#artifact-member-id").value = memberId;
-  $("#artifact-filename").value = task?.expected_artifacts?.[0]?.title
-    ? "progress.md"
-    : "progress.md";
+  $("#artifact-filename").value = task?.can_share ? "sample.json" : "progress.md";
+  $("#share-sample-label").hidden = !task?.can_share;
+  $("#share-sample").checked = false;
+  $("#artifact-kind").value = task?.can_share ? "data" : "document";
   $("#artifact-content").value = "";
+  $("#artifact-file").value = "";
+  $("#artifact-form [type=submit]").disabled = false;
   $("#artifact-dialog").showModal();
 }
 
@@ -639,6 +763,7 @@ async function submitArtifact(event) {
         filename: $("#artifact-filename").value,
         content: $("#artifact-content").value,
         kind: $("#artifact-kind").value,
+        metadata: {share_sample: $("#share-sample").checked},
       }),
     });
     $("#artifact-dialog").close();
@@ -725,9 +850,9 @@ async function runCycle(silent = false) {
     });
     const run = result.run;
     toast(
-      `调谐完成：${run.audits} 次审计 · ${run.risks} 个风险 · ${run.interventions} 条沟通`
+      `检查完成，${run.audits} 次审计 · ${run.risks} 个风险 · ${run.interventions} 条沟通`
     );
-    if (!silent) await loadLeader();
+    if (!silent && state.view === "leader") await loadLeader();
     if (state.view === "member") await loadMember();
   } catch (error) {
     toast(error.message);
@@ -742,13 +867,14 @@ async function refreshCurrentView() {
 }
 
 async function askCopilot(kind) {
+  const selected = state.selectedMemberId;
   const isLeader = kind === "leader";
   const input = isLeader ? $("#leader-copilot-input") : $("#member-copilot-input");
   const output = isLeader ? $("#leader-copilot-output") : $("#member-copilot-output");
   const mode = isLeader ? $("#leader-copilot-mode") : $("#member-copilot-mode");
   const message = input.value.trim();
   if (!message) return;
-  output.textContent = "正在读取控制平面事实…";
+  output.textContent = "正在读取任务与交接记录…";
   try {
     const path = isLeader
       ? `/api/projects/${state.projectId}/copilot/leader`
@@ -757,8 +883,9 @@ async function askCopilot(kind) {
       method: "POST",
       body: JSON.stringify({ message }),
     });
+    if (!isLeader && selected !== state.selectedMemberId) return;
     output.textContent = data.reply;
-    mode.textContent = data.mode;
+    mode.textContent = data.mode === "llm" ? "模型回答" : "规则回答";
     input.value = "";
   } catch (error) {
     output.textContent = `无法回答：${error.message}`;

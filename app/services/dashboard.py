@@ -4,6 +4,7 @@ from collections import defaultdict
 from typing import Any
 
 from app.config import Settings
+from app.services.handoffs import Handoffs, targets, check_fields
 from app.phases import current_phase
 from app.repository import Repository
 
@@ -13,10 +14,10 @@ class DashboardService:
         self.repo = repository
         self.settings = settings
 
-    def phase(self) -> dict[str, Any] | None:
+    def phase(self, project) -> dict[str, Any] | None:
         if not self.settings:
             return None
-        phase = current_phase(self.settings)
+        phase = current_phase(self.settings, project)
         return {
             "key": phase.key,
             "label": phase.label,
@@ -72,7 +73,8 @@ class DashboardService:
         replans = self.repo.list_replans(project_id)
         return {
             "project": project,
-            "phase": self.phase(),
+            "phase": self.phase(project),
+            "handoffs": Handoffs(self.repo).entries(project, tasks),
             "counts": self.repo.project_counts(project_id),
             "tasks": self._sort_tasks(task_cards),
             "members": member_cards,
@@ -124,6 +126,8 @@ class DashboardService:
                     "latest_artifact": self.repo.latest_artifact(task["id"]),
                     "latest_evidence": self.repo.latest_evidence(task["id"]),
                     "upstream": upstream,
+                    "can_share": bool(targets(project, task)),
+                    "field_check": self._field_check(project, task),
                 }
             )
 
@@ -146,6 +150,9 @@ class DashboardService:
                 "deadline": project["deadline"],
                 "status": project["status"],
             },
+            "phase": self.phase(project),
+            "handoffs": [h for h in Handoffs(self.repo).entries(project, all_tasks)
+                         if h["source_id"] in task_ids or h["target_id"] in task_ids],
             "member": {
                 "id": member["id"],
                 "name": member["name"],
@@ -169,6 +176,12 @@ class DashboardService:
                 ],
             },
         }
+
+    def _field_check(self, project, task):
+        artifact = self.repo.latest_artifact(task["id"])
+        if artifact and artifact["filename"].lower().endswith(".json"):
+            return check_fields(project, task, artifact)
+        return ""
 
     @staticmethod
     def _sort_tasks(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
