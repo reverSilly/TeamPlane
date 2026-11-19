@@ -19,20 +19,29 @@ class ProjectStatus(StrEnum):
 class TaskStatus(StrEnum):
     PROPOSED = "proposed"
     ASSIGNED = "assigned"
+    IN_PROGRESS = "in_progress"
     EVIDENCE_RECEIVED = "evidence_received"
     NEEDS_REVISION = "needs_revision"
     ACCEPTED = "accepted"
     BLOCKED = "blocked"
 
 
+class ReleasePolicy(StrEnum):
+    """Whether the audit agent can pass this task automatically or must wait for leader sign-off."""
+
+    AUTO_PASS = "auto_pass"
+    LEADER_GATE = "leader_gate"
+
+
 class EvidenceState(StrEnum):
-    """Where a piece of evidence stands, expressed as a human decision state."""
+    """Runtime execution state of an artifact audit on Layer 2."""
 
     MISSING = "missing"
-    RECEIVED = "received"  # artifact arrived, no reading yet
-    REVIEWED = "reviewed"  # model wrote a report, waiting for a human
-    ACCEPTED = "accepted"  # leader accepted it
-    REVISE_REQUESTED = "revise_requested"  # leader asked for another pass
+    RECEIVED = "received"
+    REVIEWED = "reviewed"
+    MANUAL_REVIEW_REQUIRED = "manual_review_required"
+    ACCEPTED = "accepted"
+    REVISE_REQUESTED = "revise_requested"
     BLOCKED = "blocked"
 
 
@@ -63,20 +72,10 @@ class ReplanStatus(StrEnum):
     REJECTED = "rejected"
 
 
-class CriterionVerdict(StrEnum):
-    """How one acceptance criterion reads in this artifact, per the model."""
-
-    MET = "met"
-    PARTIAL = "partial"
-    NOT_MET = "not_met"
-    UNCLEAR = "unclear"
-
-
 class CriterionReview(BaseModel):
-    """One criterion, read against the artifact, with a quote to stand on."""
+    """One acceptance criterion read against the artifact, grounded in a quote."""
 
     criterion: str
-    verdict: CriterionVerdict
     quote: str = ""
     comment: str = ""
 
@@ -118,6 +117,7 @@ class ManifestTask(BaseModel):
     deliverables: list[ManifestDeliverable] = Field(default_factory=list)
     acceptance_checks: list[str] = Field(default_factory=list)
     output_contract_id: str | None = None
+    release_policy: ReleasePolicy = ReleasePolicy.AUTO_PASS
 
     @field_validator("estimated_hours")
     @classmethod
@@ -135,7 +135,7 @@ class CommunicationPolicy(BaseModel):
 
 
 class ProjectManifest(BaseModel):
-    schema_version: str = "0.1"
+    schema_version: str = "0.2"
     title: str
     course: str = ""
     summary: str = ""
@@ -188,7 +188,7 @@ def _has_cycle(graph: dict[str, list[str]]) -> bool:
 
 
 class EvidenceResult(BaseModel):
-    """What the checker produced: a natural-language report, not a verdict."""
+    """Output of the tool-using Audit Agent (or manual review fallback)."""
 
     artifact_id: str
     task_id: str
@@ -196,8 +196,36 @@ class EvidenceResult(BaseModel):
     summary: str
     report: str = ""
     reviews: list[CriterionReview] = Field(default_factory=list)
+    actions_taken: list[dict[str, Any]] = Field(default_factory=list)
+    manual_review_required: bool = False
     model: str = ""
-    rubric_version: str = "0.2"
+    rubric_version: str = "0.4"
+
+
+class DagNodeChange(BaseModel):
+    task_id: str
+    manifest_key: str
+    title: str
+    direction: str  # target | upstream | downstream
+    old_status: str
+    new_status: str | None = None
+    old_criteria: list[str] = Field(default_factory=list)
+    new_criteria: list[str] | None = None
+    reason: str = ""
+
+
+class DagChangePreview(BaseModel):
+    """Preview of Layer 1 Spec DAG changes & Layer 2 recomputation, awaiting leader approval."""
+
+    id: str
+    project_id: str
+    task_id: str
+    action: str  # reject | force_approve | update_spec
+    reason: str
+    summary: str
+    node_changes: list[DagNodeChange] = Field(default_factory=list)
+    contract_notes: list[str] = Field(default_factory=list)
+    status: str = "pending"
 
 
 class RiskOption(BaseModel):

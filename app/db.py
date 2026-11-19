@@ -44,11 +44,13 @@ CREATE TABLE IF NOT EXISTS tasks (
     owner_id TEXT REFERENCES members(id),
     proposed_owner_id TEXT REFERENCES members(id),
     status TEXT NOT NULL,
+    release_policy TEXT NOT NULL DEFAULT 'auto_pass',
     dependencies_json TEXT NOT NULL DEFAULT '[]',
     required_skills_json TEXT NOT NULL DEFAULT '[]',
     acceptance_criteria_json TEXT NOT NULL DEFAULT '[]',
     expected_artifacts_json TEXT NOT NULL DEFAULT '[]',
     output_contract_id TEXT,
+    upstream_context_json TEXT NOT NULL DEFAULT '[]',
     estimated_hours REAL NOT NULL DEFAULT 4.0,
     due_at TEXT,
     evidence_due_at TEXT,
@@ -126,6 +128,18 @@ CREATE TABLE IF NOT EXISTS replan_proposals (
     decided_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS dag_previews (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    preview_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -144,21 +158,12 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     finished_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS handoff_checks (
-    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-    target_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    member_id TEXT NOT NULL REFERENCES members(id),
-    outcome TEXT NOT NULL CHECK(outcome IN ('passed','failed')),
-    note TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (artifact_id, target_id)
-);
-
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_task ON evidence_records(task_id);
 CREATE INDEX IF NOT EXISTS idx_risks_project ON risks(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_dag_previews_project ON dag_previews(project_id, status);
 """
 
 
@@ -181,15 +186,26 @@ class Database:
     @staticmethod
     def _migrate(connection: sqlite3.Connection) -> None:
         """Add columns introduced after the first schema, without losing data."""
-        added = {
+        added_evidence = {
             "report": "TEXT NOT NULL DEFAULT ''",
             "recommendation": "TEXT NOT NULL DEFAULT ''",
             "model": "TEXT NOT NULL DEFAULT ''",
             "reviews_json": "TEXT NOT NULL DEFAULT '[]'",
         }
-        existing = {
+        existing_evidence = {
             row[1] for row in connection.execute("PRAGMA table_info(evidence_records)")
         }
-        for name, ddl in added.items():
-            if name not in existing:
+        for name, ddl in added_evidence.items():
+            if name not in existing_evidence:
                 connection.execute(f"ALTER TABLE evidence_records ADD COLUMN {name} {ddl}")
+
+        added_tasks = {
+            "release_policy": "TEXT NOT NULL DEFAULT 'auto_pass'",
+            "upstream_context_json": "TEXT NOT NULL DEFAULT '[]'",
+        }
+        existing_tasks = {
+            row[1] for row in connection.execute("PRAGMA table_info(tasks)")
+        }
+        for name, ddl in added_tasks.items():
+            if name not in existing_tasks:
+                connection.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")

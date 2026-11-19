@@ -60,10 +60,36 @@ class BlockedByCreate(BaseModel):
 
 
 class ReviewDecision(BaseModel):
-    """A person's call on a piece of work. The checker never fills this in."""
+    """Direct leader call on a task."""
 
     decision: str = "accept"  # accept | revise
     note: str = ""
+
+
+class DagPreviewRequest(BaseModel):
+    """Request to preview Layer 1 Spec DAG change (reject, force_approve, update_spec)."""
+
+    action: str  # reject | force_approve | update_spec
+    reason: str = ""
+    updated_description: str | None = None
+    updated_criteria: list[str] | None = None
+    updated_dependencies: list[str] | None = None
+    updated_release_policy: str | None = None  # auto_pass | leader_gate
+
+
+class DagPreviewDecision(BaseModel):
+    approved: bool
+    note: str = ""
+
+
+class ManualAuditAction(BaseModel):
+    """Equal-capability actions for human reviewer in Manual Audit UI."""
+
+    reviewer_id: str | None = None
+    new_status: str | None = None  # in_progress | needs_revision | accepted | blocked
+    progress_summary: str = ""
+    notify_member_message: str = ""
+    report_to_leader_message: str = ""
 
 
 class InterventionAck(BaseModel):

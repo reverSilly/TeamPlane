@@ -14,6 +14,8 @@ from app.services.artifacts import ArtifactService
 from app.services.copilot import CopilotService
 from app.services.dashboard import DashboardService
 from app.services.delivery import DeliveryService
+from app.services.evidence import EvidenceChecker
+from app.services.reconciler import Reconciler
 
 
 @dataclass
@@ -25,6 +27,8 @@ class AppContext:
     compiler: ProjectCompiler
     planner: AssignmentPlanner
     replanner: Replanner
+    reconciler: Reconciler
+    evidence: EvidenceChecker
     workflow: ReconcileWorkflow
     artifacts: ArtifactService
     dashboard: DashboardService
@@ -38,6 +42,7 @@ def build_context(settings: Settings) -> AppContext:
     repo = Repository(database)
     llm = LLMClient(settings)
     dashboard = DashboardService(repo, settings)
+    workflow = build_workflow(repo, settings.artifact_dir, llm, settings)
     return AppContext(
         settings=settings,
         database=database,
@@ -45,8 +50,10 @@ def build_context(settings: Settings) -> AppContext:
         llm=llm,
         compiler=ProjectCompiler(repo, llm),
         planner=AssignmentPlanner(repo, llm, settings),
-        replanner=Replanner(repo, llm, settings),
-        workflow=build_workflow(repo, settings.artifact_dir, llm, settings),
+        replanner=workflow.replanner,
+        reconciler=workflow.reconciler,
+        evidence=workflow.auditor,
+        workflow=workflow,
         artifacts=ArtifactService(repo, settings.artifact_dir),
         dashboard=dashboard,
         delivery=DeliveryService(repo),

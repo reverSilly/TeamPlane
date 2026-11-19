@@ -25,12 +25,7 @@ class WorkflowState(TypedDict, total=False):
 
 
 class ReconcileWorkflow:
-    """Event-driven reconciliation graph.
-
-    LangGraph supplies the explicit node/edge runtime; the nodes themselves are
-    ordinary deterministic services. This keeps the control loop inspectable and
-    prevents a model from directly mutating project state.
-    """
+    """Event-driven reconciliation graph on Layer 2 Execution DAG."""
 
     def __init__(
         self,
@@ -155,10 +150,17 @@ def build_workflow(
     llm,
     settings: Settings,
 ) -> ReconcileWorkflow:
+    reconciler = Reconciler(repository, llm, settings)
+    auditor = EvidenceChecker(
+        repository,
+        llm,
+        settings,
+        hook_dispatcher=reconciler.propagate_node_hook,
+    )
     return ReconcileWorkflow(
         repository=repository,
-        auditor=EvidenceChecker(repository, artifact_dir, llm, settings),
-        reconciler=Reconciler(repository, llm, settings),
+        auditor=auditor,
+        reconciler=reconciler,
         intervention=InterventionAgent(repository, llm, settings),
         replanner=Replanner(repository, llm, settings),
     )

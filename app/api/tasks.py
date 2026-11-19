@@ -4,7 +4,14 @@ from typing import Any
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 
-from app.schemas import ArtifactSubmit, BlockerCreate, ReviewDecision
+from app.schemas import (
+    ArtifactSubmit,
+    BlockerCreate,
+    DagPreviewDecision,
+    DagPreviewRequest,
+    ManualAuditAction,
+    ReviewDecision,
+)
 
 router = APIRouter(prefix="/api", tags=["tasks"])
 
@@ -27,7 +34,12 @@ def get_task(task_id: str, request: Request) -> dict[str, Any]:
 
 @router.get("/tasks/{task_id}/context")
 def task_context(task_id: str, request: Request) -> dict[str, Any]:
-    return ctx(request).artifacts.task_context(task_id)
+    context = ctx(request)
+    payload = context.artifacts.task_context(task_id)
+    task = context.repo.require_task(task_id)
+    payload["upstream_context"] = task.get("upstream_context") or []
+    payload["release_policy"] = task.get("release_policy", "auto_pass")
+    return payload
 
 
 @router.post("/tasks/{task_id}/artifacts")
@@ -67,6 +79,63 @@ async def upload_artifact(
     return {"artifact": artifact}
 
 
+@router.post("/tasks/{task_id}/audit")
+def audit_task(task_id: str, request: Request) -> dict[str, Any]:
+    """Run the tool-using Audit Agent on the task's latest artifact."""
+    context = ctx(request)
+    task = context.repo.require_task(task_id)
+    records = context.evidence.read_latest(task["project_id"])
+    return {"task": context.repo.require_task(task_id), "audits": records}
+
+
+@router.post("/tasks/{task_id}/manual-audit")
+def manual_audit_task(
+    task_id: str, body: ManualAuditAction, request: Request
+) -> dict[str, Any]:
+    """Equal-capability human fallback actions from the Manual Audit Web UI."""
+    context = ctx(request)
+    task = context.repo.require_task(task_id)
+    return context.evidence.apply_manual_audit(
+        project_id=task["project_id"],
+        task_id=task_id,
+        action=body,
+    )
+
+
+@router.post("/tasks/{task_id}/dag/preview")
+def preview_dag_change(
+    task_id: str, body: DagPreviewRequest, request: Request
+) -> dict[str, Any]:
+    """Preview Layer 1 Spec DAG changes (reject, force_approve, update_spec) before applying."""
+    context = ctx(request)
+    task = context.repo.require_task(task_id)
+    preview = context.reconciler.preview_spec_change(
+        project_id=task["project_id"],
+        task_id=task_id,
+        req=body,
+    )
+    return {"preview": preview}
+
+
+@router.get("/projects/{project_id}/dag/previews")
+def list_dag_previews(project_id: str, request: Request) -> dict[str, Any]:
+    return {"previews": ctx(request).repo.list_dag_previews(project_id)}
+
+
+@router.post("/projects/{project_id}/dag/previews/{preview_id}/decide")
+def decide_dag_preview(
+    project_id: str, preview_id: str, body: DagPreviewDecision, request: Request
+) -> dict[str, Any]:
+    """Apply or discard a pending Layer 1 DAG change preview."""
+    preview = ctx(request).reconciler.apply_dag_preview(
+        project_id=project_id,
+        preview_id=preview_id,
+        approved=body.approved,
+        note=body.note,
+    )
+    return {"preview": preview}
+
+
 @router.post("/tasks/{task_id}/blockers")
 def report_blocker(
     task_id: str, body: BlockerCreate, request: Request
@@ -82,17 +151,21 @@ def report_blocker(
 
 @router.post("/tasks/{task_id}/accept")
 def accept_task(task_id: str, request: Request) -> dict[str, Any]:
-    return ctx(request).artifacts.accept(task_id=task_id)
+    context = ctx(request)
+    task = context.artifacts.accept(task_id=task_id)
+    context.reconciler.propagate_node_hook(task["project_id"], task_id, "组长已验收通过")
+    return task
 
 
 @router.post("/tasks/{task_id}/review")
 def review_task(
     task_id: str, body: ReviewDecision, request: Request
 ) -> dict[str, Any]:
-    """The gate that actually closes a task: a person reads the report and decides."""
+    """Direct leader review call, also propagating Layer 2 downstream hook."""
     context = ctx(request)
     if body.decision == "revise":
         task = context.artifacts.request_revision(task_id=task_id, note=body.note)
     else:
         task = context.artifacts.accept(task_id=task_id, note=body.note)
+    context.reconciler.propagate_node_hook(task["project_id"], task_id, body.note)
     return {"decision": body.decision, "task": task}
