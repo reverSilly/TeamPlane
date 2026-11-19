@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent_work, members, projects, tasks
+from app.api import agent_work, compiler, members, profiles, projects, tasks
 from app.config import Settings, get_settings
 from app.context import build_context
 from app.seed import seed_demo
@@ -25,7 +25,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="TeamPlane",
-        version="0.1.0",
+        version="0.4.0",
         description=(
             "A declarative collaboration control plane for human-agent teams. "
             "Evidence over self-reported progress; people over dashboards."
@@ -56,6 +56,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tasks.router)
     app.include_router(members.router)
     app.include_router(agent_work.router)
+    app.include_router(profiles.router)
+    app.include_router(compiler.router)
 
     @app.get("/healthz", tags=["system"])
     def health() -> dict[str, str]:

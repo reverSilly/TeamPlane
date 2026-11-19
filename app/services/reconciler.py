@@ -280,27 +280,43 @@ class Reconciler:
                     "dag preview is stale: new project events occurred since preview creation; please regenerate preview"
                 )
 
+        updated_manifest: dict[str, Any] | None = None
         if approved:
             project = self.repo.require_project(project_id)
-            updated_manifest = project.get("manifest")
-            for change in data.get("node_changes") or []:
-                mkey = change.get("manifest_key")
-                if not mkey:
-                    continue
-                if any(
-                    change.get(k) is not None
-                    for k in ("new_description", "new_criteria", "new_dependencies", "new_release_policy")
-                ):
-                    validated = self._validate_candidate_manifest(
-                        {"manifest": updated_manifest},
-                        mkey,
-                        description=change.get("new_description"),
-                        criteria=change.get("new_criteria"),
-                        dependencies=change.get("new_dependencies"),
-                        release_policy=change.get("new_release_policy"),
-                    )
-                    if validated is not None:
-                        updated_manifest = validated
+            if isinstance(data.get("candidate_manifest"), dict):
+                try:
+                    updated_manifest = ProjectManifest.model_validate(
+                        data["candidate_manifest"]
+                    ).model_dump(mode="json")
+                except ValidationError as exc:
+                    raise ValueError(
+                        f"invalid Spec DAG structure: {exc.errors()[0]['msg']}"
+                    ) from exc
+            else:
+                updated_manifest = project.get("manifest")
+                for change in data.get("node_changes") or []:
+                    mkey = change.get("manifest_key")
+                    if not mkey:
+                        continue
+                    if any(
+                        change.get(k) is not None
+                        for k in (
+                            "new_description",
+                            "new_criteria",
+                            "new_dependencies",
+                            "new_release_policy",
+                        )
+                    ):
+                        validated = self._validate_candidate_manifest(
+                            {"manifest": updated_manifest},
+                            mkey,
+                            description=change.get("new_description"),
+                            criteria=change.get("new_criteria"),
+                            dependencies=change.get("new_dependencies"),
+                            release_policy=change.get("new_release_policy"),
+                        )
+                        if validated is not None:
+                            updated_manifest = validated
 
         decided = self.repo.decide_dag_preview(preview_id, approved)
         if not approved:
@@ -323,6 +339,8 @@ class Reconciler:
             updates: dict[str, Any] = {}
             if change.get("new_status"):
                 updates["status"] = change["new_status"]
+            if change.get("new_title") is not None:
+                updates["title"] = change["new_title"]
             if change.get("new_criteria") is not None:
                 updates["acceptance_criteria"] = change["new_criteria"]
             if change.get("new_description") is not None:
@@ -331,11 +349,34 @@ class Reconciler:
                 updates["dependencies"] = change["new_dependencies"]
             if change.get("new_release_policy") is not None:
                 updates["release_policy"] = change["new_release_policy"]
+            if change.get("new_owner_id") is not None:
+                updates["owner_id"] = change["new_owner_id"]
             if updates:
                 if data.get("action") != "force_approve" and self.repo.latest_artifact(tid):
                     updates["projection_stale"] = 1
                 self.repo.update_task(tid, **updates)
                 changed_ids.append(tid)
+
+        for spec in data.get("added_tasks") or []:
+            created = self.repo.create_task(
+                project_id=project_id,
+                manifest_key=spec["id"],
+                title=spec["title"],
+                description=spec.get("description", ""),
+                status=TaskStatus.ASSIGNED.value if spec.get("owner_id") else TaskStatus.PROPOSED.value,
+                release_policy=spec.get("release_policy", ReleasePolicy.AUTO_PASS.value),
+                dependencies=spec.get("depends_on") or [],
+                required_skills=spec.get("required_skills") or [],
+                acceptance_criteria=spec.get("acceptance_checks") or [],
+                expected_artifacts=spec.get("deliverables") or [],
+                output_contract_id=spec.get("output_contract_id"),
+                estimated_hours=spec.get("estimated_hours", 4.0),
+                due_at=spec.get("due_at"),
+                evidence_due_at=spec.get("evidence_due_at"),
+            )
+            if spec.get("owner_id"):
+                self.repo.update_task(created["id"], owner_id=spec["owner_id"])
+            changed_ids.append(created["id"])
 
         for tid in changed_ids:
             self.propagate_node_hook(

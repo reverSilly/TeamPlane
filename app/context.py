@@ -7,8 +7,10 @@ from app.agents.graph import ReconcileWorkflow, build_workflow
 from app.agents.llm import LLMClient
 from app.agents.planner import AssignmentPlanner
 from app.agents.replanner import Replanner
+from app.compiler.service import CompilerModuleService
 from app.config import Settings
 from app.db import Database
+from app.profiles.service import ProfileService
 from app.repository import Repository
 from app.services.artifacts import ArtifactService
 from app.services.copilot import CopilotService
@@ -25,6 +27,8 @@ class AppContext:
     repo: Repository
     llm: LLMClient
     compiler: ProjectCompiler
+    profiles: ProfileService
+    compiler_module: CompilerModuleService
     planner: AssignmentPlanner
     replanner: Replanner
     reconciler: Reconciler
@@ -43,12 +47,20 @@ def build_context(settings: Settings) -> AppContext:
     llm = LLMClient(settings)
     dashboard = DashboardService(repo, settings)
     workflow = build_workflow(repo, settings.artifact_dir, llm, settings)
+    profiles = ProfileService(settings.artifact_dir)
+    compiler_module = CompilerModuleService(
+        artifact_dir=settings.artifact_dir,
+        llm=llm,
+        profiles=profiles,
+    )
     return AppContext(
         settings=settings,
         database=database,
         repo=repo,
         llm=llm,
         compiler=ProjectCompiler(repo, llm),
+        profiles=profiles,
+        compiler_module=compiler_module,
         planner=AssignmentPlanner(repo, llm, settings),
         replanner=workflow.replanner,
         reconciler=workflow.reconciler,
