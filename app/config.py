@@ -26,6 +26,16 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4.1-mini"
     llm_timeout_seconds: float = 45.0
+    llm_request_timeout_seconds: float = 150.0
+    llm_max_transport_retries: int = 4
+    llm_max_output_retries: int = 3
+    llm_max_tool_retries: int = 3
+    llm_output_mode: str = "auto"  # auto | tool | prompted
+
+    # Optional secondary endpoint/model used by Pydantic AI FallbackModel
+    llm_fallback_api_key: str | None = None
+    llm_fallback_base_url: str | None = None
+    llm_fallback_model: str | None = None
 
     # Timezone only affects display; storage is UTC ISO-8601.
     display_timezone: str = "Asia/Shanghai"

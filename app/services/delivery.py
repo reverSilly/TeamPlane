@@ -7,12 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from app.repository import Repository
+from app.services.extractors import resolve_artifact_path
 from app.utils import iso
 
 
 class DeliveryService:
-    def __init__(self, repository: Repository):
+    def __init__(self, repository: Repository, artifact_dir: Path | None = None):
         self.repo = repository
+        self.artifact_dir = Path(artifact_dir) if artifact_dir is not None else None
 
     def build(self, project_id: str) -> tuple[bytes, str]:
         project = self.repo.require_project(project_id)
@@ -37,15 +39,25 @@ class DeliveryService:
                 )
 
         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("manifest.json", json.dumps(project.get("manifest"), ensure_ascii=False, indent=2))
-            archive.writestr("evidence.json", json.dumps(evidence_export, ensure_ascii=False, indent=2))
+            archive.writestr(
+                "manifest.json",
+                json.dumps(project.get("manifest"), ensure_ascii=False, indent=2),
+            )
+            archive.writestr(
+                "evidence.json",
+                json.dumps(evidence_export, ensure_ascii=False, indent=2),
+            )
             archive.writestr("report.md", report)
             for task in tasks:
                 artifact = self.repo.latest_artifact(task["id"])
                 if not artifact or not artifact.get("content_path"):
                     continue
-                path = Path(artifact["content_path"])
-                if path.exists():
+                if self.artifact_dir is not None:
+                    path = resolve_artifact_path(self.artifact_dir, artifact["content_path"])
+                else:
+                    raw = Path(artifact["content_path"])
+                    path = raw if raw.is_file() else None
+                if path is not None:
                     archive.write(
                         path,
                         arcname=f"artifacts/{task['manifest_key'] or task['id']}/{artifact['filename']}",

@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import copy
 from typing import Any
+
+from pydantic import ValidationError
 
 from app.agents.llm import LLMClient
 from app.config import Settings
-from app.models import RiskLevel, TaskStatus
+from app.models import ProjectManifest, ReleasePolicy, RiskLevel, TaskStatus
 from app.phases import current_phase
 from app.repository import Repository
 from app.schemas import DagPreviewRequest
+from app.utils import dumps
 
 SURVEY_SYSTEM = """你在读一个学生小组的当前状态，判断哪里值得提醒 Leader 注意。
 
@@ -15,8 +19,8 @@ SURVEY_SYSTEM = """你在读一个学生小组的当前状态，判断哪里值�
 每个人的未完成工作量与自述可用时间。你不需要执行任何规则，请像一个有经验的
 项目负责人那样读一遍，然后说出你觉得不对劲的地方。
 
-判断原则：
-1. 只有在“可能会影响别人”或“再不动就来不及”的时候才值得报。不要把所有事情都列成风险。
+记住这几条原则：
+1. 你是在帮大家把项目做完，不是在给个人打分。
 2. 没有交东西不等于没在工作。方案阶段、调研任务、设计任务本来就不产出代码。
    如果你怀疑某人停滞，先建议去问一句，而不是建议催办或换人。
 3. 区分「事实」和「你的推测」，在 reason 里写清你依据的是哪几条事实。
@@ -100,6 +104,45 @@ class Reconciler:
         return propagated
 
     # --------------------------------------- Layer 1: Preview & Apply Spec DAG
+    def _validate_candidate_manifest(
+        self,
+        project: dict[str, Any],
+        target_key: str,
+        *,
+        description: str | None = None,
+        criteria: list[str] | None = None,
+        dependencies: list[str] | None = None,
+        release_policy: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Validate candidate Layer 1 Spec DAG via ProjectManifest (cycles, self-loops, unknown deps)."""
+        raw_manifest = project.get("manifest")
+        if not isinstance(raw_manifest, dict):
+            return None
+        candidate = copy.deepcopy(raw_manifest)
+        tasks_list = candidate.get("tasks") or []
+        matched = False
+        for item in tasks_list:
+            if item.get("id") == target_key:
+                matched = True
+                if description is not None:
+                    item["description"] = description
+                if criteria is not None:
+                    item["acceptance_checks"] = criteria
+                if dependencies is not None:
+                    item["depends_on"] = dependencies
+                if release_policy is not None:
+                    if release_policy not in {p.value for p in ReleasePolicy}:
+                        raise ValueError(f"invalid release_policy: {release_policy}")
+                    item["release_policy"] = release_policy
+                break
+        if not matched:
+            return None
+        try:
+            validated = ProjectManifest.model_validate(candidate)
+        except ValidationError as exc:
+            raise ValueError(f"invalid Spec DAG structure: {exc.errors()[0]['msg']}") from exc
+        return validated.model_dump(mode="json")
+
     def preview_spec_change(
         self, project_id: str, task_id: str, req: DagPreviewRequest
     ) -> dict[str, Any]:
@@ -109,6 +152,21 @@ class Reconciler:
         target = self.repo.require_task(task_id)
         target_key = target.get("manifest_key") or target["id"]
         by_key = {(t.get("manifest_key") or t["id"]): t for t in tasks}
+
+        if (
+            req.updated_description is not None
+            or req.updated_criteria is not None
+            or req.updated_dependencies is not None
+            or req.updated_release_policy is not None
+        ):
+            self._validate_candidate_manifest(
+                project,
+                target_key,
+                description=req.updated_description,
+                criteria=req.updated_criteria,
+                dependencies=req.updated_dependencies,
+                release_policy=req.updated_release_policy,
+            )
 
         node_changes: list[dict[str, Any]] = []
         contract_notes: list[str] = []
@@ -185,11 +243,13 @@ class Reconciler:
             node_changes.extend(impacted)
             summary = f"「{target['title']}」{req.action} 变更预览：涉及 {len(node_changes)} 个节点，等待组长批准后生效。"
 
+        base_seq = self.repo.latest_event_seq(project_id)
         preview_payload = {
             "project_id": project_id,
             "task_id": task_id,
             "action": req.action,
             "reason": req.reason,
+            "base_seq": base_seq,
             "summary": summary,
             "node_changes": node_changes,
             "contract_notes": contract_notes,
@@ -212,6 +272,36 @@ class Reconciler:
         if preview_row["status"] != "pending":
             raise ValueError("dag preview has already been decided")
 
+        data = preview_row.get("preview") or {}
+        if approved and data.get("base_seq") is not None:
+            current_seq = self.repo.latest_event_seq(project_id)
+            if current_seq > int(data["base_seq"]):
+                raise ValueError(
+                    "dag preview is stale: new project events occurred since preview creation; please regenerate preview"
+                )
+
+        if approved:
+            project = self.repo.require_project(project_id)
+            updated_manifest = project.get("manifest")
+            for change in data.get("node_changes") or []:
+                mkey = change.get("manifest_key")
+                if not mkey:
+                    continue
+                if any(
+                    change.get(k) is not None
+                    for k in ("new_description", "new_criteria", "new_dependencies", "new_release_policy")
+                ):
+                    validated = self._validate_candidate_manifest(
+                        {"manifest": updated_manifest},
+                        mkey,
+                        description=change.get("new_description"),
+                        criteria=change.get("new_criteria"),
+                        dependencies=change.get("new_dependencies"),
+                        release_policy=change.get("new_release_policy"),
+                    )
+                    if validated is not None:
+                        updated_manifest = validated
+
         decided = self.repo.decide_dag_preview(preview_id, approved)
         if not approved:
             self.repo.add_event(
@@ -222,7 +312,9 @@ class Reconciler:
             )
             return decided
 
-        data = preview_row.get("preview") or {}
+        if updated_manifest is not None:
+            self.repo.update_project(project_id, manifest_json=dumps(updated_manifest))
+
         changed_ids: list[str] = []
         for change in data.get("node_changes") or []:
             tid = change.get("task_id")
@@ -276,7 +368,7 @@ class Reconciler:
                 f"下游节点：{[(t['id'], t['title'], t['status']) for t in downstream_tasks]}\n"
                 "请分析哪些上游节点可能因新约束不再满足、哪些下游节点受影响需要挂起或重算。"
             )
-            payload = self.llm.json(
+            outcome = self.llm.json_result(
                 system="你是双层 DAG 影响分析器。仅输出合法 JSON，不擅自改变未受影响的节点。",
                 user=prompt,
                 schema_hint={
@@ -290,6 +382,7 @@ class Reconciler:
                     ]
                 },
             )
+            payload = outcome.value if outcome.ok else None
             if payload and isinstance(payload.get("impacts"), list):
                 out: list[dict[str, Any]] = []
                 by_id = {t["id"]: t for t in upstream_tasks + downstream_tasks}
@@ -341,14 +434,16 @@ class Reconciler:
     def scan(self, project_id: str) -> list[dict[str, Any]]:
         project = self.repo.require_project(project_id)
         facts = self._observe(project_id)
-        observations = self._survey(project, facts) + self._declared_blockers(facts)
+        survey_items, survey_ok = self._survey(project, facts)
+        observations = survey_items + self._declared_blockers(facts)
         written: list[dict[str, Any]] = []
         active_pairs: set[tuple[str | None, str]] = set()
         for item in observations:
             risk = self._write(project_id, facts, item)
             written.append(risk)
             active_pairs.add((risk["task_id"], risk["kind"]))
-        self._close_unmentioned(project_id, active_pairs)
+        if survey_ok:
+            self._close_unmentioned(project_id, active_pairs)
         return written
 
     def _observe(self, project_id: str) -> dict[str, Any]:
@@ -388,10 +483,10 @@ class Reconciler:
             ],
         }
 
-    def _survey(self, project: dict[str, Any], facts: dict[str, Any]) -> list[dict[str, Any]]:
+    def _survey(self, project: dict[str, Any], facts: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
         if not self.llm.enabled:
-            return []
-        payload = self.llm.json(
+            return [], True
+        outcome = self.llm.json_result(
             system=SURVEY_SYSTEM,
             user=f"当前项目事实快照：{facts}",
             schema_hint={
@@ -407,9 +502,31 @@ class Reconciler:
                 ]
             },
         )
-        items = (payload or {}).get("risks")
+        if not outcome.ok or not outcome.value:
+            self.repo.add_event(
+                project_id=project["id"],
+                event_type="reconciler.scan_failed",
+                actor="agent:reconciler",
+                payload={
+                    "error_kind": outcome.error_kind,
+                    "error_message": outcome.error_message[:300],
+                },
+            )
+            return [], False
+
+        items = outcome.value.get("risks")
         if not isinstance(items, list):
-            return []
+            self.repo.add_event(
+                project_id=project["id"],
+                event_type="reconciler.scan_failed",
+                actor="agent:reconciler",
+                payload={
+                    "error_kind": "schema_error",
+                    "error_message": "risks field is missing or not a list",
+                },
+            )
+            return [], False
+
         out: list[dict[str, Any]] = []
         for item in items[:8]:
             if not isinstance(item, dict) or not item.get("summary"):
@@ -427,7 +544,7 @@ class Reconciler:
                     "suggested_action": str(item.get("suggested_action") or "联系成员确认现状"),
                 }
             )
-        return out
+        return out, True
 
     def _declared_blockers(self, facts: dict[str, Any]) -> list[dict[str, Any]]:
         out = []

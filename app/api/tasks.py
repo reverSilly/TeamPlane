@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
@@ -14,6 +13,7 @@ from app.schemas import (
     ManualAuditAction,
     ReviewDecision,
 )
+from app.services.extractors import resolve_artifact_path
 
 router = APIRouter(prefix="/api", tags=["tasks"])
 
@@ -106,9 +106,8 @@ def download_artifact(artifact_id: str, request: Request) -> FileResponse:
     content_path = item.get("content_path")
     if not content_path:
         raise HTTPException(status_code=404, detail="artifact has no local file")
-    path = Path(content_path).resolve()
-    base_dir = context.artifacts.artifact_dir.resolve()
-    if not path.is_relative_to(base_dir) or not path.is_file():
+    path = resolve_artifact_path(context.artifacts.artifact_dir, content_path)
+    if path is None:
         raise HTTPException(status_code=404, detail="artifact file not found")
     return FileResponse(
         path,

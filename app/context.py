@@ -56,6 +56,6 @@ def build_context(settings: Settings) -> AppContext:
         workflow=workflow,
         artifacts=ArtifactService(repo, settings.artifact_dir),
         dashboard=dashboard,
-        delivery=DeliveryService(repo),
+        delivery=DeliveryService(repo, settings.artifact_dir),
         copilot=CopilotService(dashboard, llm),
     )

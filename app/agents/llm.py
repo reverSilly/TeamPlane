@@ -1,38 +1,112 @@
 from __future__ import annotations
 
-import json
 import logging
-import re
-from typing import Any
-
-from openai import OpenAI
+from typing import Any, TypeVar
 
 from app.config import Settings
+from app.services.llm_runtime import (
+    LLMCallOutcome,
+    LLMRuntimeError,
+    PydanticAIRuntime,
+    extract_json_object,
+)
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
 class LLMClient:
-    """Thin OpenAI-compatible client.
+    """Unified internal LLM facade backed by PydanticAIRuntime.
 
-    TeamPlane treats the model as an optional reasoning component, not as the
-    source of truth. All state transitions still go through deterministic
-    services, and every method has an offline fallback.
+    Preserves backwards-compatible `.enabled`, `.json()`, `.text()` hooks for
+    tests/stubs while exposing typed `.structured()` and `.json_result()` APIs
+    that strictly separate model/transport failures from valid empty results.
     """
 
     def __init__(self, settings: Settings):
         self.settings = settings
-        self._client: OpenAI | None = None
+        self._runtime: PydanticAIRuntime | None = None
+        self._client: Any = None
         if settings.llm_api_key:
-            self._client = OpenAI(
-                api_key=settings.llm_api_key,
-                base_url=settings.llm_base_url,
-                timeout=settings.llm_timeout_seconds,
-            )
+            try:
+                self._runtime = PydanticAIRuntime(settings)
+                self._client = self._runtime
+            except Exception as exc:  # pragma: no cover - optional runtime init guard
+                logger.warning("Failed to initialize PydanticAIRuntime: %s", exc)
+                self._runtime = None
+                self._client = None
 
     @property
     def enabled(self) -> bool:
         return self._client is not None
+
+    def structured(
+        self,
+        *,
+        system: str,
+        user: str,
+        output_type: type[T],
+        temperature: float = 0.1,
+        request_limit: int = 8,
+    ) -> LLMCallOutcome[T]:
+        if not self.enabled or self._runtime is None:
+            return LLMCallOutcome(
+                ok=False,
+                error_kind="disabled",
+                error_message="LLM runtime is not enabled",
+            )
+        try:
+            value = self._runtime.run_structured(
+                system=system,
+                user=user,
+                output_type=output_type,
+                temperature=temperature,
+                request_limit=request_limit,
+            )
+            return LLMCallOutcome(ok=True, value=value)
+        except LLMRuntimeError as exc:
+            logger.warning("LLM structured call failed (%s): %s", exc.kind, exc.message)
+            return LLMCallOutcome(
+                ok=False,
+                error_kind=exc.kind,
+                error_message=exc.message,
+            )
+
+    def json_result(
+        self,
+        *,
+        system: str,
+        user: str,
+        schema_hint: dict[str, Any] | None = None,
+    ) -> LLMCallOutcome[dict[str, Any]]:
+        """Explicitly distinguish call/parse failures from valid empty payloads."""
+        if not self.enabled:
+            return LLMCallOutcome(
+                ok=False,
+                error_kind="disabled",
+                error_message="LLM is not configured",
+            )
+        try:
+            data = self.json(system=system, user=user, schema_hint=schema_hint)
+        except LLMRuntimeError as exc:
+            return LLMCallOutcome(
+                ok=False,
+                error_kind=exc.kind,
+                error_message=exc.message,
+            )
+        except Exception as exc:
+            return LLMCallOutcome(
+                ok=False,
+                error_kind="model_error",
+                error_message=str(exc),
+            )
+        if data is None:
+            return LLMCallOutcome(
+                ok=False,
+                error_kind="empty_or_invalid",
+                error_message="Model returned no valid JSON object",
+            )
+        return LLMCallOutcome(ok=True, value=data)
 
     def json(
         self,
@@ -41,61 +115,26 @@ class LLMClient:
         user: str,
         schema_hint: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        if not self._client:
+        if not self.enabled or self._runtime is None:
             return None
-        instruction = system
-        if schema_hint:
-            instruction += (
-                "\n只输出一个合法 JSON 对象，不要 Markdown 代码围栏。"
-                f"\n期望结构：{json.dumps(schema_hint, ensure_ascii=False)}"
-            )
         try:
-            response = self._client.chat.completions.create(
-                model=self.settings.llm_model,
-                temperature=0.1,
-                messages=[
-                    {"role": "system", "content": instruction},
-                    {"role": "user", "content": user},
-                ],
+            return self._runtime.run_json(
+                system=system,
+                user=user,
+                schema_hint=schema_hint,
             )
-            content = response.choices[0].message.content or ""
-            return _extract_json(content)
-        except Exception as exc:  # pragma: no cover - external service path
-            logger.warning("LLM JSON call failed, falling back to rules: %s", exc)
+        except LLMRuntimeError as exc:
+            logger.warning("LLM JSON call failed (%s): %s", exc.kind, exc.message)
             return None
 
     def text(self, *, system: str, user: str) -> str | None:
-        if not self._client:
+        if not self.enabled or self._runtime is None:
             return None
         try:
-            response = self._client.chat.completions.create(
-                model=self.settings.llm_model,
-                temperature=0.3,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            )
-            return (response.choices[0].message.content or "").strip() or None
-        except Exception as exc:  # pragma: no cover - external service path
-            logger.warning("LLM text call failed, falling back to rules: %s", exc)
+            return self._runtime.run_text(system=system, user=user)
+        except LLMRuntimeError as exc:
+            logger.warning("LLM text call failed (%s): %s", exc.kind, exc.message)
             return None
 
 
-def _extract_json(content: str) -> dict[str, Any] | None:
-    content = content.strip()
-    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", content, re.S)
-    if fenced:
-        content = fenced.group(1)
-    try:
-        value = json.loads(content)
-        return value if isinstance(value, dict) else None
-    except json.JSONDecodeError:
-        start, end = content.find("{"), content.rfind("}")
-        if start >= 0 and end > start:
-            try:
-                value = json.loads(content[start : end + 1])
-                return value if isinstance(value, dict) else None
-            except json.JSONDecodeError:
-                return None
-    return None
+_extract_json = extract_json_object

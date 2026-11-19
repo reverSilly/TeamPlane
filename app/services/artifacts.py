@@ -10,6 +10,8 @@ from app.utils import new_id, safe_filename, sha256_text
 
 
 class ArtifactService:
+    """Append-only artifact storage with stand-alone project-relative paths."""
+
     def __init__(self, repository: Repository, artifact_dir: Path):
         self.repo = repository
         self.artifact_dir = Path(artifact_dir)
@@ -38,19 +40,19 @@ class ArtifactService:
         filename = safe_filename(filename)
         artifact_id = new_id("art")
         content_path: str | None = None
+        rel_path = f"{task['project_id']}/artifacts/{task_id}/{artifact_id}_{filename}"
+
         if raw_bytes is not None:
-            directory = self.artifact_dir / task["project_id"] / task_id
-            directory.mkdir(parents=True, exist_ok=True)
-            target = directory / f"{artifact_id}_{filename}"
+            target = self.artifact_dir / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw_bytes)
-            content_path = str(target)
+            content_path = rel_path
             sha = hashlib.sha256(raw_bytes).hexdigest()
         elif content is not None:
-            directory = self.artifact_dir / task["project_id"] / task_id
-            directory.mkdir(parents=True, exist_ok=True)
-            target = directory / f"{artifact_id}_{filename}"
+            target = self.artifact_dir / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
-            content_path = str(target)
+            content_path = rel_path
             sha = sha256_text(content)
         else:
             sha = sha256_text(external_uri or "")
@@ -107,9 +109,8 @@ class ArtifactService:
         """Record that a person accepted this work."""
         task = self.repo.require_task(task_id)
         evidence = self.repo.latest_evidence(task_id)
-        if not evidence:
-            raise ValueError("cannot accept a task without an evidence record")
-        self.repo.set_evidence_state(evidence["id"], "accepted")
+        if evidence:
+            self.repo.set_evidence_state(evidence["id"], "accepted")
         task = self.repo.update_task(task_id, status=TaskStatus.ACCEPTED.value)
         for risk in self.repo.list_risks(task["project_id"], status="open"):
             if risk["task_id"] == task_id:
@@ -120,7 +121,7 @@ class ArtifactService:
             actor=actor,
             payload={
                 "task_id": task_id,
-                "evidence_id": evidence["id"],
+                "evidence_id": evidence["id"] if evidence else None,
                 "note": note,
             },
         )

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from app.schemas import DagPreviewRequest, ManualAuditAction
+from app.services.extractors import ExtractorRegistry, resolve_artifact_path
 
 
 def test_layer1_force_approve_preview_only_propagates_downstream(client):
@@ -52,7 +55,7 @@ def test_manual_audit_equal_capabilities(client):
     assert len(body["actions_taken"]) == 3
 
 
-def test_artifact_full_team_download(client):
+def test_artifact_full_team_download_and_relative_storage(client):
     boot = client.get("/api/bootstrap").json()
     project_id = boot["demo_project_id"]
     member = next(m for m in boot["members"] if m["name"] == "陈可")
@@ -66,9 +69,11 @@ def test_artifact_full_team_download(client):
         files={"file": ("demo.png", payload, "image/png")},
     )
     assert up.status_code == 200, up.text
-    art_id = up.json()["artifact"]["id"]
+    art = up.json()["artifact"]
+    assert not Path(art["content_path"]).is_absolute()
+    assert art["content_path"].startswith(f"{project_id}/artifacts/{task_id}/")
 
-    dl = client.get(f"/api/artifacts/{art_id}/download")
+    dl = client.get(f"/api/artifacts/{art['id']}/download")
     assert dl.status_code == 200
     assert dl.content == payload
 
@@ -109,7 +114,6 @@ def test_event_sourcing_monotonic_seq_and_write_time_projection(stubbed):
     tasks = stubbed.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
     t2 = next(t for t in tasks if t["manifest_key"] == "T2")
 
-    # Submitting a new artifact marks task stale and triggers background recomputation
     sub = stubbed.post(
         f"/api/tasks/{t2['id']}/artifacts",
         json={
@@ -130,3 +134,108 @@ def test_event_sourcing_monotonic_seq_and_write_time_projection(stubbed):
     assert seqs == sorted(seqs, reverse=True)
     assert len(seqs) == len(set(seqs))
     assert any(e["type"] == "audit.projected" for e in events)
+
+
+def test_dag_preview_rejects_cycles_and_syncs_manifest_with_optimistic_lock(client):
+    project_id = client.get("/api/bootstrap").json()["demo_project_id"]
+    tasks = client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
+    t1 = next(t for t in tasks if t["manifest_key"] == "T1")
+    t2 = next(t for t in tasks if t["manifest_key"] == "T2")
+
+    # Self-loop or cycle (T2 already depends on T1, so T1 -> T2 creates a cycle)
+    bad_cycle = client.post(
+        f"/api/tasks/{t1['id']}/dag/preview",
+        json=DagPreviewRequest(
+            action="update_spec",
+            reason="引入环路测试",
+            updated_dependencies=["T2"],
+        ).model_dump(),
+    )
+    assert bad_cycle.status_code == 400
+
+    # Unknown dependency key
+    bad_dep = client.post(
+        f"/api/tasks/{t1['id']}/dag/preview",
+        json=DagPreviewRequest(
+            action="update_spec",
+            reason="未知依赖测试",
+            updated_dependencies=["T_NON_EXISTENT"],
+        ).model_dump(),
+    )
+    assert bad_dep.status_code == 400
+
+    # Valid Spec update preview -> approve -> syncs to projects.manifest_json
+    good = client.post(
+        f"/api/tasks/{t2['id']}/dag/preview",
+        json=DagPreviewRequest(
+            action="update_spec",
+            reason="收紧验收标准并切换组长终审",
+            updated_criteria=["字段完全符合 C1 契约", "附带可复现脚本"],
+            updated_release_policy="leader_gate",
+        ).model_dump(),
+    )
+    assert good.status_code == 200, good.text
+    preview_id = good.json()["preview"]["id"]
+
+    # Second preview created at the same seq will become stale once the first is approved
+    stale_preview = client.post(
+        f"/api/tasks/{t1['id']}/dag/preview",
+        json=DagPreviewRequest(action="force_approve", reason="并发测试").model_dump(),
+    ).json()["preview"]["id"]
+
+    dec = client.post(
+        f"/api/projects/{project_id}/dag/previews/{preview_id}/decide",
+        json={"approved": True, "note": "确认更新 Spec"},
+    )
+    assert dec.status_code == 200, dec.text
+
+    dash = client.get(f"/api/projects/{project_id}/dashboard").json()
+    manifest_t2 = next(t for t in dash["project"]["manifest"]["tasks"] if t["id"] == "T2")
+    assert manifest_t2["acceptance_checks"] == ["字段完全符合 C1 契约", "附带可复现脚本"]
+    assert manifest_t2["release_policy"] == "leader_gate"
+
+    # Approving stale preview fails with 400 due to base_seq optimistic lock
+    stale_dec = client.post(
+        f"/api/projects/{project_id}/dag/previews/{stale_preview}/decide",
+        json={"approved": True, "note": "应被乐观锁拦截"},
+    )
+    assert stale_dec.status_code == 400
+
+
+def test_reconciler_failure_never_closes_open_risks(stubbed):
+    project_id = stubbed.get("/api/bootstrap").json()["demo_project_id"]
+    first = stubbed.post(f"/api/projects/{project_id}/agent/run").json()["dashboard"]
+    assert any(r["kind"] == "contract_mismatch" for r in first["risks"])
+
+    # Simulate model/endpoint failure (None instead of valid {"risks": []})
+    stubbed.stub.survey = None
+    second = stubbed.post(f"/api/projects/{project_id}/agent/run").json()["dashboard"]
+    assert any(r["kind"] == "contract_mismatch" for r in second["risks"])
+
+    events = stubbed.get(f"/api/projects/{project_id}/events", params={"limit": 30}).json()
+    assert any(e["type"] == "reconciler.scan_failed" for e in events)
+
+
+def test_extractor_registry_extensibility_and_path_safety(tmp_path):
+    class CustomJsonSummaryExtractor:
+        name = "custom_foo"
+
+        def supports(self, path: Path, suffix: str) -> bool:
+            return suffix == ".foo"
+
+        def extract(self, path: Path) -> tuple[str | None, str]:
+            return f"CUSTOM:{path.read_text(encoding='utf-8')}", ""
+
+    reg = ExtractorRegistry.default()
+    reg.register(CustomJsonSummaryExtractor(), prepend=True)
+
+    f = tmp_path / "proj_1" / "artifacts" / "tsk_1" / "art_1_demo.foo"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("hello", encoding="utf-8")
+
+    resolved = resolve_artifact_path(tmp_path, "proj_1/artifacts/tsk_1/art_1_demo.foo")
+    assert resolved == f.resolve()
+    assert resolve_artifact_path(tmp_path, "../../etc/passwd") is None
+
+    text, _ = reg.extract(resolved)
+    assert text == "CUSTOM:hello"

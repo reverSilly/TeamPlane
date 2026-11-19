@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
 from app.agents.llm import LLMClient
@@ -16,11 +15,7 @@ from app.models import (
 from app.phases import current_phase
 from app.repository import Repository
 from app.schemas import ManualAuditAction
-
-try:
-    from markitdown import MarkItDown
-except ImportError:  # pragma: no cover
-    MarkItDown = None  # type: ignore[assignment]
+from app.services.extractors import ExtractorRegistry, resolve_artifact_path
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +34,13 @@ class EvidenceChecker:
         llm: LLMClient,
         settings: Settings,
         hook_dispatcher: Any = None,
+        extractors: ExtractorRegistry | None = None,
     ):
         self.repo = repository
         self.llm = llm
         self.settings = settings
         self.hook_dispatcher = hook_dispatcher
+        self.extractors = extractors or ExtractorRegistry.default()
 
     def recompute_stale_tasks(self, project_id: str) -> list[dict[str, Any]]:
         """Entry point for write-time async incremental projection recomputation."""
@@ -109,13 +106,13 @@ class EvidenceChecker:
         artifact: dict[str, Any],
         manifest: dict[str, Any] | None = None,
     ) -> EvidenceResult:
-        content, unreadable_reason = self._read_content(artifact)
+        content, note = self._read_content(artifact)
         if content is None:
             return self._manual_fallback(
                 project=project,
                 task=task,
                 artifact=artifact,
-                reason=f"内容暂无法由模型直接读取：{unreadable_reason}",
+                reason=f"内容暂无法由模型直接读取：{note}",
             )
 
         if not self.llm.enabled:
@@ -126,8 +123,8 @@ class EvidenceChecker:
                 reason="当前未配置可用模型，已转入人工审核台。",
             )
 
-        prompt = self._build_prompt(project, task, artifact, content, manifest)
-        payload = self.llm.json(
+        prompt = self._build_prompt(project, task, artifact, content, note, manifest)
+        outcome = self.llm.json_result(
             system=self._system(),
             user=prompt,
             schema_hint={
@@ -150,15 +147,26 @@ class EvidenceChecker:
                 ],
             },
         )
-        if not payload:
+        if not outcome.ok or not outcome.value:
+            self.repo.add_event(
+                project_id=project["id"],
+                event_type="audit.failed",
+                actor="agent:audit-agent",
+                payload={
+                    "task_id": task["id"],
+                    "artifact_id": artifact["id"],
+                    "error_kind": outcome.error_kind,
+                    "error_message": outcome.error_message[:300],
+                },
+            )
             return self._manual_fallback(
                 project=project,
                 task=task,
                 artifact=artifact,
-                reason="模型未返回有效结构化审计结果，已转入人工审核台。",
+                reason=f"模型调用失败（{outcome.error_kind or 'unknown'}），已保留待审状态并转入人工审核台。",
             )
 
-        return self._execute_agent_payload(project, task, artifact, payload)
+        return self._execute_agent_payload(project, task, artifact, outcome.value)
 
     def apply_manual_audit(
         self,
@@ -432,6 +440,7 @@ class EvidenceChecker:
         task: dict[str, Any],
         artifact: dict[str, Any],
         content: str,
+        note: str,
         manifest: dict[str, Any] | None,
     ) -> str:
         criteria = task.get("acceptance_criteria") or []
@@ -443,32 +452,15 @@ class EvidenceChecker:
             f"验收约束：{criteria}\n"
             f"上游上下文快照：{upstream_ctx}\n"
             f"产物文件名：{artifact['filename']}（v{artifact.get('version', 1)}）\n"
-            f"产物内容：\n{content[:12000]}"
+            + (f"提取说明：{note}\n" if note else "")
+            + f"产物内容：\n{content[:12000]}"
         )
 
     def _read_content(self, artifact: dict[str, Any]) -> tuple[str | None, str]:
         path_str = artifact.get("content_path")
         if not path_str:
             return None, "仅提交了外部 URI，无本地文件内容"
-        file_path = Path(path_str)
-        if not file_path.exists():
-            return None, "产物文件不存在"
-        try:
-            text = file_path.read_text(encoding="utf-8")
-            return text, ""
-        except UnicodeDecodeError:
-            extracted = self._extract_with_markitdown(file_path)
-            if extracted:
-                return extracted, ""
-            return None, "二进制文件暂无法自动解析为文本"
-
-    @staticmethod
-    def _extract_with_markitdown(file_path: Path) -> str | None:
-        if MarkItDown is None:
-            return None
-        try:
-            result = MarkItDown().convert(str(file_path))
-            text = (result.text_content or "").strip()
-            return text or None
-        except Exception:
-            return None
+        file_path = resolve_artifact_path(self.settings.artifact_dir, path_str)
+        if file_path is None:
+            return None, "产物文件不存在或路径无效"
+        return self.extractors.extract(file_path)
