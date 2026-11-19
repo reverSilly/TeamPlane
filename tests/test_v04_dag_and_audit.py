@@ -3,8 +3,8 @@ from __future__ import annotations
 from app.schemas import DagPreviewRequest, ManualAuditAction
 
 
-def test_layer1_force_approve_preview_only_propagates_downstream(client, sample_project):
-    project_id = sample_project["id"]
+def test_layer1_force_approve_preview_only_propagates_downstream(client):
+    project_id = client.get("/api/bootstrap").json()["demo_project_id"]
     tasks = client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
     t1 = next(t for t in tasks if t["manifest_key"] == "T1")
 
@@ -18,11 +18,9 @@ def test_layer1_force_approve_preview_only_propagates_downstream(client, sample_
     directions = {c["direction"] for c in preview["preview"]["node_changes"]}
     assert "upstream" not in directions
 
-    # Before approval, T1 status is unchanged
     t1_before = client.get(f"/api/tasks/{t1['id']}").json()["task"]
     assert t1_before["status"] == t1["status"]
 
-    # Approve preview -> applies Layer 2 status & propagates downstream hook
     dec = client.post(
         f"/api/projects/{project_id}/dag/previews/{preview['id']}/decide",
         json={"approved": True, "note": "同意豁免放行"},
@@ -33,8 +31,8 @@ def test_layer1_force_approve_preview_only_propagates_downstream(client, sample_
     assert t1_after["status"] == "accepted"
 
 
-def test_manual_audit_equal_capabilities(client, sample_project):
-    project_id = sample_project["id"]
+def test_manual_audit_equal_capabilities(client):
+    project_id = client.get("/api/bootstrap").json()["demo_project_id"]
     tasks = client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
     t1 = next(t for t in tasks if t["manifest_key"] == "T1")
 

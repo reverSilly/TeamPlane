@@ -50,15 +50,29 @@ class StubModel:
             "reviews": [
                 {
                     "criterion": "字段符合 C1 契约",
-                    "verdict": "not_met",
                     "quote": '"uid": "u_001", "distance": 3.2',
                     "comment": "契约要求 user_id 与 distance_km，这里用的是 uid 与 distance。",
                 },
                 {
                     "criterion": "指标有计算说明",
-                    "verdict": "met",
                     "quote": "距离按单次骑行累计，异常值以三倍标准差剔除。",
                     "comment": "口径写清楚了，可以核对。",
+                },
+            ],
+            "tool_calls": [
+                {
+                    "tool": "notify_member",
+                    "message": "数据字典很清晰，只需把 uid/distance 对齐为 user_id/distance_km 即可。",
+                },
+                {
+                    "tool": "report_to_leader",
+                    "message": "T2 字段名与 C1 契约不一致，已提醒成员修订。",
+                    "needs_intervention": False,
+                },
+                {
+                    "tool": "update_task_node_state",
+                    "new_status": "needs_revision",
+                    "progress_summary": "数据字典已就绪，待对齐 C1 字段名。",
                 },
             ],
         }
@@ -71,7 +85,7 @@ class StubModel:
                     "level": "high",
                     "summary": "T2 的字段名与契约 C1 不一致，下游按契约取值会拿到空。",
                     "reason": "审读意见指出 uid/distance 与 user_id/distance_km 不符，且 T3 依赖 T2。",
-                    "options": ["offer_help", "split_task"],
+                    "suggested_action": "联系成员对齐字段名",
                 }
             ]
         }
@@ -95,7 +109,7 @@ class StubModel:
 
     def json(self, *, system: str, user: str, schema_hint=None):
         self.calls.append(system[:20])
-        if "产物审读" in system:
+        if "CI/CD 审计" in system or "产物审读" in system:
             return self.checker
         if "分工 Agent" in system:
             return self.assignments
