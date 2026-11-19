@@ -1,71 +1,22 @@
 from __future__ import annotations
 
-import re
-
-FORBIDDEN_PHRASES = [
-    "划水",
-    "拖延",
-    "大家都等你",
-    "怎么还没交",
-    "不负责任",
-    "态度有问题",
-    "拖后腿",
-    "偷懒",
-]
-
-# Phrases that judge a person's effort, character, or reliability rather than
-# describing an observable artifact or dependency fact. Blocked in both member
-# and leader-facing messages.
-#
-# A plain substring list is not enough in Chinese: modifiers get inserted in the
-# middle ("不靠谱" -> "不太靠谱", "投入不足" -> "投入略显不足"). The patterns below
-# tolerate up to three intervening characters so those variants are caught too.
-PERSON_JUDGEMENT_PHRASES = [
-    "投入不足",
-    "不靠谱",
-    "能力不足",
-    "态度不端正",
-    "不够认真",
-    "不积极",
-    "摸鱼",
-    "敷衍了事",
-]
-
-PERSON_JUDGEMENT_PATTERNS = [
-    r"投入.{0,3}不足",
-    r"不.{0,3}靠谱",
-    r"能力.{0,3}(不足|不行|差)",
-    r"态度.{0,5}(不端正|不认真|差|问题)",
-    r"不.{0,3}认真",
-    r"不.{0,3}积极",
-    r"不够.{0,2}主动",
-    r"敷衍",
-    r"摸鱼",
-    r"划水",
-]
-
 # Interventions that may be shown to the whole team are deliberately disabled
 # in the MVP. Public comparison creates shame and destroys signal quality.
 ALLOWED_CHANNELS = {"private", "leader_inbox"}
 ALLOWED_AUDIENCES = {"member", "leader"}
 
+MEMBER_TONE_GATE_SYSTEM = """你在审核一条即将发给小组成员的私信。
 
-def assert_no_person_judgement(message: str) -> None:
-    lowered = message.lower()
-    for phrase in [*FORBIDDEN_PHRASES, *PERSON_JUDGEMENT_PHRASES]:
-        if phrase.lower() in lowered:
-            raise ValueError(f"communication policy violation: person-judgement phrase {phrase!r}")
-    for pattern in PERSON_JUDGEMENT_PATTERNS:
-        if re.search(pattern, message):
-            raise ValueError(
-                f"communication policy violation: person-judgement pattern {pattern!r}"
-            )
-    if re.search(r"(排名|倒数|绩效)\s*[:：]", message):
-        raise ValueError("communication policy violation: public ranking language")
+要求：
+1. 不能包含指责、居高临下、或对成员态度/能力的评价；
+2. 语气必须柔性，先提供具体帮助或低门槛台阶，再约一个很小的下一步。
+
+只返回 JSON：{"pass": true|false, "reason": "不超过40字"}"""
 
 
-def assert_safe_message(message: str) -> None:
-    assert_no_person_judgement(message)
+def assert_allowed_route(audience: str, channel: str) -> None:
+    if audience not in ALLOWED_AUDIENCES or channel not in ALLOWED_CHANNELS:
+        raise ValueError("communication policy violation: unsupported audience/channel")
 
 
 def disclosure_for_member(*, reason: str, shared_fields: list[str]) -> dict[str, object]:

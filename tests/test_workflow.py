@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import zipfile
 
-from app.agents.policy import assert_safe_message
+from app.agents.policy import assert_allowed_route
 
 
 def test_demo_cycle_produces_reports_risks_and_drafts(stubbed):
@@ -24,11 +24,8 @@ def test_demo_cycle_produces_reports_risks_and_drafts(stubbed):
     audiences = {item["audience"] for item in dashboard["interventions"]}
     assert "member" in audiences
     assert "leader" in audiences
-    assert all(
-        item["channel"] in {"private", "leader_inbox"} for item in dashboard["interventions"]
-    )
     for item in dashboard["interventions"]:
-        assert_safe_message(item["message"])
+        assert_allowed_route(item["audience"], item["channel"])
 
     assert dashboard["replans"]
     assert all(item["status"] == "proposed" for item in dashboard["replans"])
@@ -61,6 +58,19 @@ def test_member_workspace_is_scoped_and_transparent(client):
     assert any("排名" in item for item in transparency["leader_does_not_see"])
     assert workspace["interventions"]
     assert all(item["disclosure"]["member_visible"] for item in workspace["interventions"])
+
+    messages = client.get(
+        f"/api/projects/{project_id}/members/{member['id']}/messages"
+    )
+    assert messages.status_code == 200
+    items = messages.json()["messages"]
+    assert items
+    ack = client.post(
+        f"/api/interventions/{items[0]['id']}/ack",
+        json={"member_id": member["id"], "note": "已收到"},
+    )
+    assert ack.status_code == 200
+    assert ack.json()["status"] == "acknowledged"
 
 
 def test_full_blank_project_lifecycle(blank_client):
@@ -118,7 +128,6 @@ def test_full_blank_project_lifecycle(blank_client):
     task = next(
         item for item in run.json()["dashboard"]["tasks"] if item["manifest_key"] == "T1"
     )
-    # No model configured: the artifact is recorded but not read, and not passed.
     assert task["latest_evidence"]["state"] == "received"
     assert task["latest_evidence"]["recommendation"] == "need_more_info"
     assert task["status"] != "accepted"

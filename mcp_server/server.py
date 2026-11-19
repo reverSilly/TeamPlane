@@ -82,6 +82,31 @@ def get_my_tasks(project_id: str = "", member_id: str = "") -> Any:
 
 
 @mcp.tool()
+def list_my_messages(
+    project_id: str = "", member_id: str = "", unread_only: bool = True
+) -> Any:
+    """Read private interventions and member-visible notices for this member."""
+    resolved_project = _resolve_project(project_id)
+    resolved_member = _resolve_member(member_id)
+    return _request(
+        "GET",
+        f"/api/projects/{resolved_project}/members/{resolved_member}/messages",
+        params={"unread_only": unread_only},
+    )
+
+
+@mcp.tool()
+def ack_message(intervention_id: str, member_id: str = "", note: str = "") -> Any:
+    """Acknowledge a message after relaying or handling it with the member."""
+    resolved_member = _resolve_member(member_id)
+    return _request(
+        "POST",
+        f"/api/interventions/{intervention_id}/ack",
+        json={"member_id": resolved_member, "note": note},
+    )
+
+
+@mcp.tool()
 def pull_task_context(task_id: str) -> Any:
     """Pull acceptance criteria, contracts and upstream summaries for one task."""
     return _request("GET", f"/api/tasks/{task_id}/context")

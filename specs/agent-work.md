@@ -8,10 +8,10 @@
 
 | 通道 | 方向 | 用途 |
 | --- | --- | --- |
-| Agent Work API / MCP | Agent → 控制平面 | 拉任务、查契约、提交产物、声明阻塞 |
-| Webhook | 控制平面 → Agent | 任务变更、契约变化、审读结果、风险升级 |
+| Agent Work API / MCP | Agent → 控制平面 | 拉任务、拉消息、查契约、提交产物、声明阻塞 |
+| Webhook / 可扩展 Channel | 控制平面 → Agent | 任务变更、契约变化、审读结果、私域消息通知 |
 
-Webhook 只做通知，不携带全量隐私数据。Agent 收到事件后，用成员 token 拉取被授权的上下文。
+Webhook 只做通知，不携带全量隐私数据。Agent 收到事件后，用成员 token 调用 MCP 工具拉取正文。
 
 ## 工具
 
@@ -22,6 +22,14 @@ Webhook 只做通知，不携带全量隐私数据。Agent 收到事件后，用
 ### `get_my_tasks(project_id, member_id)`
 
 返回该成员自己的任务、验收项、最近证据、可见披露。不返回其他人的风险或私聊。当会话绑定了 `TEAMPLANE_MEMBER_ID` 时，跨成员查询会被拒绝。
+
+### `list_my_messages(project_id, member_id, unread_only=True)`
+
+拉取该成员可见的私域帮助消息与透明披露摘要。
+
+### `ack_message(intervention_id, member_id, note="")`
+
+个人 Agent 转达或协助处理后标记消息已读。
 
 ### `pull_task_context(task_id)`
 
@@ -65,7 +73,7 @@ task.accepted
 task.revision_requested
 risk.detected / risk.resolved
 replan.proposed / replan.decided
-intervention.created
+intervention.created / intervention.acknowledged
 ```
 
 ## 安全边界

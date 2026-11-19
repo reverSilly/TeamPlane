@@ -64,3 +64,8 @@ class ReviewDecision(BaseModel):
 
     decision: str = "accept"  # accept | revise
     note: str = ""
+
+
+class InterventionAck(BaseModel):
+    member_id: str
+    note: str = ""
