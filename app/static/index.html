@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="TeamPlane — 面向人机混合团队的声明式协作控制平面" />
   <title>TeamPlane · 让证据说话，不监视人</title>
-  <link rel="stylesheet" href="/static/styles.css?v=0.2" />
+  <link rel="stylesheet" href="/static/styles.css?v=0.4" />
 </head>
 <body>
   <div class="app-shell">
@@ -21,6 +21,8 @@
         <button class="view-tab is-active" data-view="leader">组长工作台</button>
         <button class="view-tab" data-view="member">成员视图</button>
         <button class="view-tab" data-view="manual">人工审核台</button>
+        <button class="view-tab" data-view="compiler">编译器 / 改派</button>
+        <button class="view-tab" data-view="profiles">成员画像</button>
       </nav>
       <div class="top-actions">
         <a class="button ghost" id="download-link" href="#" download>下载交付包</a>
@@ -214,6 +216,167 @@
           <div id="manual-audit-list" class="stack"></div>
         </section>
       </div>
+
+      <div id="compiler-view" class="view-panel is-hidden">
+        <section class="panel" style="margin-bottom: 16px;">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">PROJECT COMPILER · LAYER 1 SPEC</p>
+              <h2>独立编译与局部结构改动工作台</h2>
+            </div>
+            <div class="top-actions">
+              <span id="compiler-session-badge" class="mode-chip">未创建草稿会话</span>
+              <button type="button" class="button subtle" id="compiler-new-session">新建草稿会话</button>
+              <button type="button" class="button primary" id="compiler-commit-btn">提交为第一层变更预览</button>
+            </div>
+          </div>
+          <p class="muted" style="margin: 0 0 12px;">
+            所有任务改派、增删节点与依赖调整都在隔离草稿会话中迭代，不会污染运行态事件流；点击「提交为第一层变更预览」后需由组长在工作台显式批准才会生效。
+          </p>
+          <div class="lower-grid">
+            <div class="panel">
+              <div class="panel-head compact">
+                <div>
+                  <p class="eyebrow">MULTI-CHANNEL SOURCES</p>
+                  <h3>项目参考资料</h3>
+                </div>
+              </div>
+              <form id="compiler-source-form" class="stack" style="margin-bottom: 12px;">
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <select id="compiler-source-channel">
+                    <option value="upload">组长上传 (upload)</option>
+                    <option value="canvas">教学平台导入 (canvas)</option>
+                    <option value="lms">课程系统 (lms)</option>
+                  </select>
+                  <input id="compiler-source-file" type="file" required />
+                  <button type="submit" class="button dark tiny">上传资料</button>
+                </div>
+              </form>
+              <div id="compiler-sources-list" class="stack"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head compact">
+                <div>
+                  <p class="eyebrow">QUICK REASSIGN / PARTIAL PATCH</p>
+                  <h3>快速局部改派与约束调整</h3>
+                </div>
+              </div>
+              <form id="compiler-patch-form" class="stack">
+                <label>
+                  <span>目标任务</span>
+                  <select id="compiler-task-select"></select>
+                </label>
+                <label>
+                  <span>改派负责人（留空表示不改派）</span>
+                  <select id="compiler-owner-select"></select>
+                </label>
+                <label>
+                  <span>放行策略（留空表示不变）</span>
+                  <select id="compiler-policy-select">
+                    <option value="">保持不变</option>
+                    <option value="auto_pass">Agent 自动放行 (auto_pass)</option>
+                    <option value="leader_gate">必须组长终审 (leader_gate)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>调整原因</span>
+                  <input id="compiler-patch-reason" placeholder="例如：根据画像与负载平衡调整分工" />
+                </label>
+                <button type="submit" class="button dark">加入草稿变更</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="panel" style="margin-top: 16px;">
+            <div class="panel-head compact">
+              <div>
+                <p class="eyebrow">MULTI-TURN COMPILER AGENT</p>
+                <h3>多轮对话式结构调整（Pydantic AI 只读检索资料与画像）</h3>
+              </div>
+            </div>
+            <form id="compiler-iterate-form" class="copilot-form">
+              <input id="compiler-instruction" placeholder="例如：结合上传的评分细则和成员画像，把 T2 改派给最合适的人并补充复现验收项" autocomplete="off" />
+              <button type="submit" class="button dark">迭代草稿</button>
+            </form>
+            <div id="compiler-turns-list" class="stack" style="margin-top: 12px;"></div>
+          </div>
+        </section>
+      </div>
+
+      <div id="profiles-view" class="view-panel is-hidden">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">INDEPENDENT MEMBER PROFILES</p>
+              <h2>小组成员人物画像（供 Compiler 分工参考）</h2>
+            </div>
+          </div>
+          <div class="lower-grid">
+            <div class="panel">
+              <div class="panel-head compact">
+                <div>
+                  <p class="eyebrow">INGEST SIGNALS</p>
+                  <h3>录入或更新成员画像</h3>
+                </div>
+              </div>
+              <form id="profile-ingest-form" class="stack">
+                <label>
+                  <span>成员</span>
+                  <select id="profile-member-select"></select>
+                </label>
+                <label>
+                  <span>采集渠道 (Provider)</span>
+                  <select id="profile-provider-select">
+                    <option value="survey">问卷自述 (survey)</option>
+                    <option value="manual">手动维护 (manual)</option>
+                    <option value="github">GitHub 公开主页推断 (github)</option>
+                  </select>
+                </label>
+                <div id="profile-standard-fields" class="stack">
+                  <label>
+                    <span>技能标签（逗号分隔）</span>
+                    <input id="profile-skills-input" placeholder="例如：Python, FastAPI, 数据可视化" />
+                  </label>
+                  <label>
+                    <span>偏好角色（逗号分隔）</span>
+                    <input id="profile-roles-input" placeholder="例如：backend, frontend, testing" />
+                  </label>
+                  <label>
+                    <span>每周可用工时</span>
+                    <input id="profile-hours-input" type="number" min="1" max="80" step="1" value="10" />
+                  </label>
+                  <label>
+                    <span>简介 / 备注</span>
+                    <input id="profile-notes-input" placeholder="例如：周三有实验课，周末时间充裕" />
+                  </label>
+                </div>
+                <div id="profile-github-fields" class="stack is-hidden">
+                  <label>
+                    <span>GitHub 用户名</span>
+                    <input id="profile-github-username" placeholder="例如：octocat" />
+                  </label>
+                  <label style="display:flex; align-items:center; gap:6px;">
+                    <input id="profile-github-live" type="checkbox" checked style="width:auto;" />
+                    <span>实时拉取公开 GitHub 仓库语言与主题</span>
+                  </label>
+                </div>
+                <button type="submit" class="button dark">保存画像信号</button>
+              </form>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head compact">
+                <div>
+                  <p class="eyebrow">MERGED PROFILES</p>
+                  <h3>当前项目成员画像</h3>
+                </div>
+              </div>
+              <div id="profiles-list" class="stack"></div>
+            </div>
+          </div>
+        </section>
+      </div>
     </main>
 
     <footer>
@@ -290,5 +453,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/static/app.js?v=0.4"></script>
+  <script src="/static/workbench.js?v=0.4"></script>
 </body>
 </html>

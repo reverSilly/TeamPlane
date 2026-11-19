@@ -162,3 +162,16 @@ def test_independent_compiler_partial_edit_and_reassignment_requires_leader_appr
     assert by_key["T5"]["owner_id"] == new_owner["id"]
     manifest_keys = {t["id"] for t in dash_after["project"]["manifest"]["tasks"]}
     assert "T5" in manifest_keys
+
+
+def test_webui_exposes_compiler_and_profiles_workbenches(client):
+    home = client.get("/")
+    assert home.status_code == 200
+    assert 'data-view="compiler"' in home.text
+    assert 'data-view="profiles"' in home.text
+    assert "/static/workbench.js" in home.text
+
+    js = client.get("/static/workbench.js")
+    assert js.status_code == 200
+    assert "/compiler/sessions" in js.text
+    assert "/profiles/" in js.text
