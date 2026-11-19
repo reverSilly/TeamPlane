@@ -10,11 +10,7 @@ from app.utils import dumps, iso, loads, new_id
 
 
 class Repository:
-    """Small SQLite repository.
-
-    The control plane is intentionally storage-light for the MVP. The interface
-    is kept narrow so it can be replaced by Postgres without touching agents.
-    """
+    """Small SQLite repository backed by an append-only event log."""
 
     def __init__(self, database: Database):
         self.database = database
@@ -251,6 +247,8 @@ class Repository:
             "release_policy",
             "dependencies_json",
             "upstream_context_json",
+            "projection_stale",
+            "projected_seq",
             "required_skills_json",
             "acceptance_criteria_json",
             "expected_artifacts_json",
@@ -599,7 +597,7 @@ class Repository:
             (risk_id,),
         )
 
-    # ----------------------------------------------------------------- events
+    # ----------------------------------------------------- append-only events
     def add_event(
         self,
         *,
@@ -611,16 +609,27 @@ class Repository:
         event_id = new_id("evt")
         self._write(
             """
-            INSERT INTO events (id, project_id, type, actor, payload_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO events (id, project_id, seq, type, actor, payload_json, created_at)
+            VALUES (
+                ?, ?,
+                (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE project_id = ?),
+                ?, ?, ?, ?
+            )
             """,
-            (event_id, project_id, event_type, actor, dumps(payload or {}), iso()),
+            (event_id, project_id, project_id, event_type, actor, dumps(payload or {}), iso()),
         )
         return self._one("SELECT * FROM events WHERE id = ?", (event_id,))  # type: ignore[return-value]
 
+    def latest_event_seq(self, project_id: str) -> int:
+        row = self._one(
+            "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events WHERE project_id = ?",
+            (project_id,),
+        )
+        return int(row["max_seq"]) if row else 0
+
     def list_events(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
         return self._all(
-            "SELECT * FROM events WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+            "SELECT * FROM events WHERE project_id = ? ORDER BY seq DESC, created_at DESC LIMIT ?",
             (project_id, limit),
         )
 

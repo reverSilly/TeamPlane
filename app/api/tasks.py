@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from app.schemas import (
@@ -41,12 +41,17 @@ def task_context(task_id: str, request: Request) -> dict[str, Any]:
     task = context.repo.require_task(task_id)
     payload["upstream_context"] = task.get("upstream_context") or []
     payload["release_policy"] = task.get("release_policy", "auto_pass")
+    payload["projection_stale"] = bool(task.get("projection_stale"))
+    payload["projected_seq"] = task.get("projected_seq", 0)
     return payload
 
 
 @router.post("/tasks/{task_id}/artifacts")
 def submit_artifact(
-    task_id: str, body: ArtifactSubmit, request: Request
+    task_id: str,
+    body: ArtifactSubmit,
+    background_tasks: BackgroundTasks,
+    request: Request,
 ) -> dict[str, Any]:
     context = ctx(request)
     artifact = context.artifacts.submit(
@@ -58,12 +63,18 @@ def submit_artifact(
         external_uri=body.external_uri,
         metadata=body.metadata,
     )
+    context.repo.update_task(task_id, projection_stale=1)
+    if context.llm.enabled:
+        background_tasks.add_task(
+            context.evidence.recompute_stale_tasks, artifact["project_id"]
+        )
     return {"artifact": artifact}
 
 
 @router.post("/tasks/{task_id}/artifacts/upload")
 async def upload_artifact(
     task_id: str,
+    background_tasks: BackgroundTasks,
     request: Request,
     member_id: str = Form(...),
     kind: str = Form("document"),
@@ -71,13 +82,19 @@ async def upload_artifact(
 ) -> dict[str, Any]:
     """Accept any file type (binary or text) via multipart upload without size caps."""
     raw = await file.read()
-    artifact = ctx(request).artifacts.submit(
+    context = ctx(request)
+    artifact = context.artifacts.submit(
         task_id=task_id,
         member_id=member_id,
         filename=file.filename or "upload.bin",
         kind=kind,
         raw_bytes=raw,
     )
+    context.repo.update_task(task_id, projection_stale=1)
+    if context.llm.enabled:
+        background_tasks.add_task(
+            context.evidence.recompute_stale_tasks, artifact["project_id"]
+        )
     return {"artifact": artifact}
 
 
@@ -112,7 +129,7 @@ def copilot_history(
 
 @router.post("/tasks/{task_id}/audit")
 def audit_task(task_id: str, request: Request) -> dict[str, Any]:
-    """Run the tool-using Audit Agent on the task's latest artifact."""
+    """Run the tool-using Audit Agent on stale/latest artifacts."""
     context = ctx(request)
     task = context.repo.require_task(task_id)
     records = context.evidence.read_latest(task["project_id"])
@@ -155,15 +172,22 @@ def list_dag_previews(project_id: str, request: Request) -> dict[str, Any]:
 
 @router.post("/projects/{project_id}/dag/previews/{preview_id}/decide")
 def decide_dag_preview(
-    project_id: str, preview_id: str, body: DagPreviewDecision, request: Request
+    project_id: str,
+    preview_id: str,
+    body: DagPreviewDecision,
+    background_tasks: BackgroundTasks,
+    request: Request,
 ) -> dict[str, Any]:
     """Apply or discard a pending Layer 1 DAG change preview."""
-    preview = ctx(request).reconciler.apply_dag_preview(
+    context = ctx(request)
+    preview = context.reconciler.apply_dag_preview(
         project_id=project_id,
         preview_id=preview_id,
         approved=body.approved,
         note=body.note,
     )
+    if body.approved and context.llm.enabled:
+        background_tasks.add_task(context.evidence.recompute_stale_tasks, project_id)
     return {"preview": preview}
 
 

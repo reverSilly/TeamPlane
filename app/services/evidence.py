@@ -26,12 +26,11 @@ logger = logging.getLogger(__name__)
 
 
 class EvidenceChecker:
-    """Artifact-driven Layer 2 node-state reconciler (Tool-Using Audit Agent).
+    """Event-sourced Layer 2 node-state projector (Tool-Using Audit Agent).
 
-    The model never touches Layer 1 Spec DAG. It reads the artifact against
-    Layer 1 criteria/contracts and Layer 2 upstream context, then invokes
-    control-plane tools: notify_member, report_to_leader, update_task_node_state.
-    When no model is available, it falls back to Manual Review with equal tools.
+    Task status on Layer 2 is a projection computed from Layer 1 Spec, immutable
+    artifact/event history, and upstream projections. Stale nodes are recomputed
+    incrementally on write (async) or during reconciliation runs.
     """
 
     def __init__(
@@ -46,6 +45,10 @@ class EvidenceChecker:
         self.settings = settings
         self.hook_dispatcher = hook_dispatcher
 
+    def recompute_stale_tasks(self, project_id: str) -> list[dict[str, Any]]:
+        """Entry point for write-time async incremental projection recomputation."""
+        return self.read_latest(project_id)
+
     def read_latest(self, project_id: str) -> list[dict[str, Any]]:
         project = self.repo.require_project(project_id)
         tasks = self.repo.list_tasks(project_id)
@@ -57,9 +60,11 @@ class EvidenceChecker:
             if not artifact:
                 continue
             existing = self.repo.latest_evidence(task["id"])
-            if existing and existing["artifact_id"] == artifact["id"]:
+            is_stale = bool(task.get("projection_stale"))
+            if existing and existing["artifact_id"] == artifact["id"] and not is_stale:
                 continue
 
+            based_on_seq = self.repo.latest_event_seq(project_id)
             result = self.read_artifact(project, task, artifact, manifest)
             record = self.repo.add_evidence(
                 project_id=project_id,
@@ -71,13 +76,23 @@ class EvidenceChecker:
                 model=result.model,
                 reviews=[review.model_dump() for review in result.reviews],
             )
+            if not result.manual_review_required:
+                self.repo.update_task(
+                    task["id"],
+                    projection_stale=0,
+                    projected_seq=based_on_seq,
+                )
+            else:
+                self.repo.update_task(task["id"], projection_stale=1)
+
             self.repo.add_event(
                 project_id=project_id,
-                event_type="evidence.reported",
+                event_type="audit.projected",
                 actor="agent:audit-agent",
                 payload={
                     "task_id": task["id"],
                     "artifact_id": artifact["id"],
+                    "based_on_seq": based_on_seq,
                     "state": result.state.value,
                     "manual_review_required": result.manual_review_required,
                     "actions_taken": result.actions_taken,
@@ -153,9 +168,10 @@ class EvidenceChecker:
         action: ManualAuditAction,
     ) -> dict[str, Any]:
         """Execute equal-capability actions from the Manual Audit Web UI."""
-        project = self.repo.require_project(project_id)
+        self.repo.require_project(project_id)
         task = self.repo.require_task(task_id)
         artifact = self.repo.latest_artifact(task_id)
+        based_on_seq = self.repo.latest_event_seq(project_id)
         executed: list[dict[str, Any]] = []
 
         if action.notify_member_message.strip():
@@ -199,6 +215,22 @@ class EvidenceChecker:
             )
             self.repo.set_evidence_state(latest_ev["id"], ev_state.value)
 
+        self.repo.update_task(
+            task_id,
+            projection_stale=0,
+            projected_seq=based_on_seq,
+        )
+        self.repo.add_event(
+            project_id=project_id,
+            event_type="audit.projected",
+            actor="human:manual-reviewer",
+            payload={
+                "task_id": task_id,
+                "artifact_id": artifact["id"] if artifact else None,
+                "based_on_seq": based_on_seq,
+                "actions_taken": executed,
+            },
+        )
         return {
             "task": self.repo.require_task(task_id),
             "artifact": artifact,

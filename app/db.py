@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     expected_artifacts_json TEXT NOT NULL DEFAULT '[]',
     output_contract_id TEXT,
     upstream_context_json TEXT NOT NULL DEFAULT '[]',
+    projection_stale INTEGER NOT NULL DEFAULT 0,
+    projected_seq INTEGER NOT NULL DEFAULT 0,
     estimated_hours REAL NOT NULL DEFAULT 4.0,
     due_at TEXT,
     evidence_due_at TEXT,
@@ -153,6 +155,7 @@ CREATE TABLE IF NOT EXISTS chat_turns (
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL DEFAULT 0,
     type TEXT NOT NULL,
     actor TEXT NOT NULL,
     payload_json TEXT NOT NULL DEFAULT '{}',
@@ -172,7 +175,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_task ON evidence_records(task_id);
 CREATE INDEX IF NOT EXISTS idx_risks_project ON risks(project_id, status);
-CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, seq, created_at);
 CREATE INDEX IF NOT EXISTS idx_dag_previews_project ON dag_previews(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_chat_turns_scope ON chat_turns(project_id, scope, created_at);
 """
@@ -213,6 +216,8 @@ class Database:
         added_tasks = {
             "release_policy": "TEXT NOT NULL DEFAULT 'auto_pass'",
             "upstream_context_json": "TEXT NOT NULL DEFAULT '[]'",
+            "projection_stale": "INTEGER NOT NULL DEFAULT 0",
+            "projected_seq": "INTEGER NOT NULL DEFAULT 0",
         }
         existing_tasks = {
             row[1] for row in connection.execute("PRAGMA table_info(tasks)")
@@ -220,3 +225,9 @@ class Database:
         for name, ddl in added_tasks.items():
             if name not in existing_tasks:
                 connection.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")
+
+        existing_events = {
+            row[1] for row in connection.execute("PRAGMA table_info(events)")
+        }
+        if "seq" not in existing_events:
+            connection.execute("ALTER TABLE events ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")

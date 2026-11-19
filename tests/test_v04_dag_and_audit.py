@@ -48,6 +48,7 @@ def test_manual_audit_equal_capabilities(client):
     assert res.status_code == 200
     body = res.json()
     assert body["task"]["status"] == "in_progress"
+    assert body["task"]["projection_stale"] == 0
     assert len(body["actions_taken"]) == 3
 
 
@@ -100,3 +101,32 @@ def test_copilot_multi_turn_history_persists(client):
         params={"member_id": member["id"]},
     ).json()
     assert [t["question"] for t in mhist["turns"]] == ["我的下一步是什么？"]
+
+
+def test_event_sourcing_monotonic_seq_and_write_time_projection(stubbed):
+    boot = stubbed.get("/api/bootstrap").json()
+    project_id = boot["demo_project_id"]
+    tasks = stubbed.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
+    t2 = next(t for t in tasks if t["manifest_key"] == "T2")
+
+    # Submitting a new artifact marks task stale and triggers background recomputation
+    sub = stubbed.post(
+        f"/api/tasks/{t2['id']}/artifacts",
+        json={
+            "member_id": t2["owner_id"],
+            "filename": "metrics_v2.json",
+            "kind": "data",
+            "content": '{"user_id": "u_001", "distance_km": 3.2}',
+        },
+    )
+    assert sub.status_code == 200, sub.text
+
+    t2_after = stubbed.get(f"/api/tasks/{t2['id']}").json()["task"]
+    assert t2_after["projection_stale"] == 0
+    assert t2_after["projected_seq"] > 0
+
+    events = stubbed.get(f"/api/projects/{project_id}/events", params={"limit": 50}).json()
+    seqs = [e["seq"] for e in events]
+    assert seqs == sorted(seqs, reverse=True)
+    assert len(seqs) == len(set(seqs))
+    assert any(e["type"] == "audit.projected" for e in events)
