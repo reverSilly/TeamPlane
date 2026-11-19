@@ -89,8 +89,10 @@ class AssignmentPlanner:
         ]
         member_lines = [
             f"- {member['name']}｜每周可投入 {member['available_hours']} 小时"
+            f"｜忙碌时段 {'、'.join(member.get('busy_windows', [])) or '未填'}"
             f"｜自述技能 {'、'.join(member.get('skills', [])) or '未填'}"
             f"｜偏好 {'、'.join(member.get('preferences', [])) or '未填'}"
+            f"｜已有作品 {'、'.join(member.get('evidence_links', [])) or '未提供'}"
             for member in members
         ]
 
@@ -99,7 +101,7 @@ class AssignmentPlanner:
             user=(
                 f"## 任务\n" + "\n".join(task_lines) + "\n\n"
                 f"## 成员\n" + "\n".join(member_lines) + "\n\n"
-                "给每个任务指定一个人。判断时考虑：技能是否够用、这段时间是否腾得出、"
+                "给每个任务指定一个人。判断时考虑：技能与已有作品是否够用、这段时间及忙碌时段是否腾得出、"
                 "谁做能少一次交接、有没有人明显被压太多。"
                 "如果某个任务谁都不太合适，直接说明，并把最愿意试的人排在前面。"
                 "每个人都要有一条 reason，写清你依据的是上文哪一条事实。"

@@ -196,6 +196,14 @@ class EvidenceChecker:
                 )
 
         upstream = task.get("dependencies") or []
+        expected = [
+            f"{item.get('title', '')}（{item.get('artifact_kind', 'document')}）"
+            for item in (task.get("expected_artifacts") or [])
+        ]
+        submitted = [
+            f"{item['filename']} v{item['version']}"
+            for item in self.repo.list_artifacts(task["id"])
+        ]
         excerpt = content[:MAX_CHARS]
         truncated = len(content) > MAX_CHARS
 
@@ -204,9 +212,11 @@ class EvidenceChecker:
             f"## 验收项（逐条回应，不要合并）\n"
             + ("\n".join(f"{index + 1}. {item}" for index, item in enumerate(criteria)) or "（未声明）")
             + "\n\n"
+            + (f"## 声明的交付物清单\n{', '.join(expected)}\n" if expected else "")
+            + (f"## 已提交产物历史\n{', '.join(submitted)}\n\n" if submitted else "\n")
             + ("## 上下游契约\n" + "\n".join(contracts) + "\n\n" if contracts else "")
             + (f"## 上游任务\n{', '.join(upstream)}\n\n" if upstream else "")
-            + f"## 产物\n文件名：{artifact['filename']}（类型 {artifact['kind']}）\n"
+            + f"## 本次审读产物\n文件名：{artifact['filename']}（类型 {artifact['kind']}）\n"
             + (f"读取说明：{note}\n" if note else "")
             + f"\n```\n{excerpt}\n```\n"
             + (f"\n（内容较长，只截取了前 {MAX_CHARS} 字；请说明你的判断可能受此限制。）\n" if truncated else "")
@@ -291,8 +301,11 @@ class EvidenceChecker:
 
         suffix = file_path.suffix.lower()
         if suffix in BINARY_FORMATS:
+            extracted = self._extract_with_markitdown(file_path)
+            if extracted:
+                return extracted, f"已通过文档转换读取 {BINARY_FORMATS[suffix]}（{suffix}）正文"
             return None, (
-                f"这是{BINARY_FORMATS[suffix]}（{suffix}），当前只读取纯文本；"
+                f"这是{BINARY_FORMATS[suffix]}（{suffix}），当前环境未启用二进制解析；"
                 "需要导出为文本或补充一段文字说明"
             )
         if suffix and suffix not in TEXT_SUFFIXES:
@@ -306,6 +319,19 @@ class EvidenceChecker:
         if not text.strip():
             return None, "文件是空的"
         return text, ""
+
+    @staticmethod
+    def _extract_with_markitdown(file_path: Path) -> str | None:
+        try:
+            from markitdown import MarkItDown  # type: ignore[import-not-found]
+        except ImportError:
+            return None
+        try:
+            result = MarkItDown().convert(str(file_path))
+            text = (getattr(result, "text_content", None) or "").strip()
+            return text or None
+        except Exception:
+            return None
 
 
 def describe_reviews(reviews: list[dict[str, Any]]) -> str:

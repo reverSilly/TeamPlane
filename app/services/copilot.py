@@ -74,6 +74,7 @@ class CopilotService:
                     "acceptance_criteria": task["acceptance_criteria"],
                     "latest_evidence": {
                         "state": task["latest_evidence"]["state"],
+                        "recommendation": task["latest_evidence"].get("recommendation", ""),
                         "summary": task["latest_evidence"]["summary"],
                     }
                     if task["latest_evidence"]
@@ -126,9 +127,15 @@ class CopilotService:
             return "当前没有分配给你的任务。如果这与预期不符，请让 Leader 检查分工。"
         task = data["tasks"][0]
         evidence = task.get("latest_evidence")
-        if evidence and evidence["state"] == "failed":
+        if evidence and (
+            evidence["state"] == "revise_requested"
+            or (
+                evidence["state"] == "reviewed"
+                and evidence.get("recommendation") == "revise"
+            )
+        ):
             return (
-                f"你最需要处理的是「{task['title']}」的审计反馈：{evidence['summary']} "
+                f"你最需要处理的是「{task['title']}」的审读反馈：{evidence['summary']} "
                 "先补一个可验证的最小版本即可，不需要一次做完。"
             )
         return (

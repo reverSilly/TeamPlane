@@ -6,6 +6,7 @@ from app.agents.llm import LLMClient
 from app.agents.policy import (
     ALLOWED_AUDIENCES,
     ALLOWED_CHANNELS,
+    assert_no_person_judgement,
     assert_safe_message,
     disclosure_for_member,
 )
@@ -42,8 +43,13 @@ class InterventionAgent:
         created: list[dict[str, Any]] = []
         priority = {"critical": 0, "high": 1, "watch": 2, "info": 3}
         all_risks = {risk["id"]: risk for risk in self.repo.list_risks(project_id)}
-        notified_tasks = {
-            all_risks[item["risk_id"]]["task_id"]
+        # Deduplicate member interventions by (task_id, risk_kind) rather than
+        # locking out the entire task forever if a new kind of risk appears later.
+        notified_pairs = {
+            (
+                all_risks[item["risk_id"]]["task_id"],
+                all_risks[item["risk_id"]]["kind"],
+            )
             for item in self.repo.list_interventions(project_id)
             if item["audience"] == "member"
             and item["risk_id"] in all_risks
@@ -66,8 +72,9 @@ class InterventionAgent:
             history = self.repo.list_interventions(project_id, risk_id=risk["id"])
             has_member_note = any(item["audience"] == "member" for item in history)
             has_leader_note = any(item["audience"] == "leader" for item in history)
+            pair = (task["id"], risk["kind"]) if task else None
 
-            if owner and not has_member_note and task["id"] not in notified_tasks:
+            if owner and not has_member_note and pair not in notified_pairs:
                 message = self._compose(
                     project=project,
                     task=task,
@@ -91,7 +98,8 @@ class InterventionAgent:
                         ),
                     )
                 )
-                notified_tasks.add(task["id"])
+                if pair:
+                    notified_pairs.add(pair)
 
             if has_leader_note:
                 continue
@@ -141,7 +149,7 @@ class InterventionAgent:
         owner: dict[str, Any] | None,
         history: list[dict[str, Any]],
     ) -> tuple[bool, str]:
-        """Ask the model whether this is worth the leader's attention."""
+        """Ask the model for factual downstream/irreversible impact; code gates escalation."""
         if not self.llm.enabled:
             # No model: only the loudest signal goes up. Silence is the safer error.
             return risk["level"] == RiskLevel.CRITICAL.value, "未配置模型，只升级 critical"
@@ -159,11 +167,18 @@ class InterventionAgent:
                 f"可选动作：{', '.join(item['id'] for item in risk.get('options', []))}\n"
                 f"已经私下联系过成员：{'是' if history else '否'}\n"
             ),
-            schema_hint={"escalate": "true|false", "reason": "string，60 字以内"},
+            schema_hint={
+                "affects_downstream": "true|false，是否影响下游或存在不可逆风险",
+                "escalate": "true|false",
+                "reason": "string，60 字以内",
+            },
         )
-        if not payload or "escalate" not in payload:
+        if not payload or ("escalate" not in payload and "affects_downstream" not in payload):
             return risk["level"] == RiskLevel.CRITICAL.value, "模型未返回判断，按最保守规则处理"
-        return bool(payload.get("escalate")), str(payload.get("reason", ""))[:200]
+        should_escalate = bool(
+            payload.get("affects_downstream", payload.get("escalate"))
+        )
+        return should_escalate, str(payload.get("reason", ""))[:200]
 
     # -------------------------------------------------------------- composing
     def _compose(
@@ -214,7 +229,7 @@ class InterventionAgent:
             instruction = (
                 "给 Leader 写一段风险摘要，他要在 30 秒内决定要不要动计划。\n"
                 "结构：事实 → 影响 → 已经做了什么 → 可选项 → 你建议的下一步。\n"
-                "不要评价成员，不要写“某某不靠谱”。\n"
+                "不要评价成员，不要写“某某不靠谱”或“投入不足”。\n"
                 "如果他其实不需要现在决定，就直说“可以先观察”。\n"
                 f"升级理由：{reason or '（未提供）'}\n"
                 "200 字以内，只用中文。"
@@ -277,7 +292,7 @@ class InterventionAgent:
     ) -> dict[str, Any]:
         if audience not in ALLOWED_AUDIENCES or channel not in ALLOWED_CHANNELS:
             raise ValueError("communication policy violation: unsupported audience/channel")
-        assert_safe_message(message)
+        assert_no_person_judgement(message)
         intervention = self.repo.add_intervention(
             project_id=project_id,
             risk_id=risk["id"],

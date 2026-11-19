@@ -41,6 +41,19 @@ def test_only_a_person_can_accept(stubbed):
     assert after["latest_evidence"]["state"] == "accepted"
 
 
+def test_cannot_accept_without_evidence(stubbed):
+    project_id = stubbed.get("/api/bootstrap").json()["demo_project_id"]
+    dashboard = stubbed.get(f"/api/projects/{project_id}/dashboard").json()
+    task = _task(dashboard, "T4")  # T4 has no artifact or evidence yet
+    assert task["latest_evidence"] is None
+
+    response = stubbed.post(
+        f"/api/tasks/{task['id']}/review",
+        json={"decision": "accept", "note": "跳过证据直接验收"},
+    )
+    assert response.status_code == 400
+
+
 def test_a_person_can_send_work_back(stubbed):
     project_id = stubbed.get("/api/bootstrap").json()["demo_project_id"]
     dashboard = stubbed.post(f"/api/projects/{project_id}/agent/run").json()["dashboard"]

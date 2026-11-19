@@ -13,19 +13,37 @@ FORBIDDEN_PHRASES = [
     "偷懒",
 ]
 
+# Phrases that judge a person's effort, character, or reliability rather than
+# describing an observable artifact or dependency fact. Blocked in both member
+# and leader-facing messages.
+PERSON_JUDGEMENT_PHRASES = [
+    "投入不足",
+    "不靠谱",
+    "能力不足",
+    "态度不端正",
+    "不够认真",
+    "不积极",
+    "摸鱼",
+    "敷衍了事",
+]
+
 # Interventions that may be shown to the whole team are deliberately disabled
 # in the MVP. Public comparison creates shame and destroys signal quality.
 ALLOWED_CHANNELS = {"private", "leader_inbox"}
 ALLOWED_AUDIENCES = {"member", "leader"}
 
 
-def assert_safe_message(message: str) -> None:
+def assert_no_person_judgement(message: str) -> None:
     lowered = message.lower()
-    for phrase in FORBIDDEN_PHRASES:
+    for phrase in [*FORBIDDEN_PHRASES, *PERSON_JUDGEMENT_PHRASES]:
         if phrase.lower() in lowered:
-            raise ValueError(f"communication policy violation: forbidden phrase {phrase!r}")
+            raise ValueError(f"communication policy violation: person-judgement phrase {phrase!r}")
     if re.search(r"(排名|倒数|绩效)\s*[:：]", message):
         raise ValueError("communication policy violation: public ranking language")
+
+
+def assert_safe_message(message: str) -> None:
+    assert_no_person_judgement(message)
 
 
 def disclosure_for_member(*, reason: str, shared_fields: list[str]) -> dict[str, object]:

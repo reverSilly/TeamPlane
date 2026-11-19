@@ -98,12 +98,14 @@ class ArtifactService:
         """Record that a person accepted this work.
 
         The checker only writes reports. This is the one place where work becomes
-        accepted, and it is always a human call.
+        accepted, and it is always a human call backed by at least one evidence
+        record.
         """
         task = self.repo.require_task(task_id)
         evidence = self.repo.latest_evidence(task_id)
-        if evidence:
-            self.repo.set_evidence_state(evidence["id"], "accepted")
+        if not evidence:
+            raise ValueError("cannot accept a task without an evidence record")
+        self.repo.set_evidence_state(evidence["id"], "accepted")
         task = self.repo.update_task(task_id, status=TaskStatus.ACCEPTED.value)
         for risk in self.repo.list_risks(task["project_id"], status="open"):
             if risk["task_id"] == task_id:
@@ -114,7 +116,7 @@ class ArtifactService:
             actor=actor,
             payload={
                 "task_id": task_id,
-                "evidence_id": evidence["id"] if evidence else None,
+                "evidence_id": evidence["id"],
                 "note": note,
             },
         )
