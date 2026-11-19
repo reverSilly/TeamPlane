@@ -4,8 +4,8 @@ from typing import Any
 
 from app.agents.llm import LLMClient
 from app.agents.policy import (
-    MEMBER_TONE_GATE_SYSTEM,
-    assert_allowed_route,
+    ALLOWED_AUDIENCES,
+    ALLOWED_CHANNELS,
     disclosure_for_member,
 )
 from app.agents.prompts import ESCALATION_SYSTEM, INTERVENTION_SYSTEM
@@ -13,29 +13,15 @@ from app.config import Settings
 from app.models import RiskLevel
 from app.phases import current_phase
 from app.repository import Repository
-from app.services.channels import ChannelDispatcher
 
 
 class InterventionAgent:
-    """Turn a risk into audience-appropriate communication.
+    """Turn a risk into the smallest useful, non-shaming next step."""
 
-    * Member messages are private-first, non-judgemental, and gentle, verified
-      by an LLM tone gate when a model is configured.
-    * Leader summaries are concise and sharp, pointing out the member's concrete
-      delivery gap and downstream impact so the leader can act immediately.
-    """
-
-    def __init__(
-        self,
-        repository: Repository,
-        llm: LLMClient,
-        settings: Settings,
-        dispatcher: ChannelDispatcher | None = None,
-    ):
+    def __init__(self, repository: Repository, llm: LLMClient, settings: Settings):
         self.repo = repository
         self.llm = llm
         self.settings = settings
-        self.dispatcher = dispatcher or ChannelDispatcher()
 
     def run(self, project_id: str) -> list[dict[str, Any]]:
         project = self.repo.require_project(project_id)
@@ -44,11 +30,8 @@ class InterventionAgent:
         created: list[dict[str, Any]] = []
         priority = {"critical": 0, "high": 1, "watch": 2, "info": 3}
         all_risks = {risk["id"]: risk for risk in self.repo.list_risks(project_id)}
-        notified_pairs = {
-            (
-                all_risks[item["risk_id"]]["task_id"],
-                all_risks[item["risk_id"]]["kind"],
-            )
+        notified_tasks = {
+            all_risks[item["risk_id"]]["task_id"]
             for item in self.repo.list_interventions(project_id)
             if item["audience"] == "member"
             and item["risk_id"] in all_risks
@@ -71,9 +54,8 @@ class InterventionAgent:
             history = self.repo.list_interventions(project_id, risk_id=risk["id"])
             has_member_note = any(item["audience"] == "member" for item in history)
             has_leader_note = any(item["audience"] == "leader" for item in history)
-            pair = (task["id"], risk["kind"]) if task else None
 
-            if owner and not has_member_note and pair not in notified_pairs:
+            if owner and not has_member_note and task["id"] not in notified_tasks:
                 message = self._compose(
                     project=project,
                     task=task,
@@ -82,23 +64,23 @@ class InterventionAgent:
                     audience="member",
                     history=history,
                 )
-                created.append(
-                    self._record(
-                        project_id=project_id,
-                        risk=risk,
-                        member=owner,
-                        audience="member",
-                        channel="private",
-                        ladder_step=1,
-                        message=message,
-                        disclosure=disclosure_for_member(
-                            reason="成员需要知道下游依赖和最小下一步，但不公开比较。",
-                            shared_fields=["task", "checkpoint", "dependency_impact"],
-                        ),
+                if message:
+                    created.append(
+                        self._record(
+                            project_id=project_id,
+                            risk=risk,
+                            member_id=owner["id"],
+                            audience="member",
+                            channel="private",
+                            ladder_step=1,
+                            message=message,
+                            disclosure=disclosure_for_member(
+                                reason="成员需要知道下游依赖和最小下一步，但不公开比较。",
+                                shared_fields=["task", "checkpoint", "dependency_impact"],
+                            ),
+                        )
                     )
-                )
-                if pair:
-                    notified_pairs.add(pair)
+                notified_tasks.add(task["id"])
 
             if has_leader_note:
                 continue
@@ -114,32 +96,32 @@ class InterventionAgent:
                 history=history,
                 reason=reason,
             )
-            created.append(
-                self._record(
-                    project_id=project_id,
-                    risk=risk,
-                    member=owner,
-                    audience="leader",
-                    channel="leader_inbox",
-                    ladder_step=3,
-                    message=message,
-                    disclosure={
-                        "member_visible": True,
-                        "shared_with_leader": [
-                            "risk_fact",
-                            "dependency_impact",
-                            "support_already_offered",
-                            "options",
-                        ],
-                        "private_content_shared": False,
-                        "reason": reason,
-                        "policy": "no public ranking; member sees this summary",
-                    },
+            if message:
+                created.append(
+                    self._record(
+                        project_id=project_id,
+                        risk=risk,
+                        member_id=owner["id"] if owner else None,
+                        audience="leader",
+                        channel="leader_inbox",
+                        ladder_step=3,
+                        message=message,
+                        disclosure={
+                            "member_visible": True,
+                            "shared_with_leader": [
+                                "risk_fact",
+                                "dependency_impact",
+                                "support_already_offered",
+                                "options",
+                            ],
+                            "private_content_shared": False,
+                            "reason": reason,
+                            "policy": "no public ranking; member sees this summary",
+                        },
+                    )
                 )
-            )
         return created
 
-    # --------------------------------------------------------------- deciding
     def _escalation(
         self,
         project: dict[str, Any],
@@ -148,9 +130,8 @@ class InterventionAgent:
         owner: dict[str, Any] | None,
         history: list[dict[str, Any]],
     ) -> tuple[bool, str]:
-        """Ask the model for factual downstream/irreversible impact; code gates escalation."""
         if not self.llm.enabled:
-            return risk["level"] == RiskLevel.CRITICAL.value, "未配置模型，只升级 critical"
+            return False, "当前未配置可用模型，请在人工审核台查看全部风险"
 
         phase = current_phase(self.settings)
         payload = self.llm.json(
@@ -165,18 +146,12 @@ class InterventionAgent:
                 f"可选动作：{', '.join(item['id'] for item in risk.get('options', []))}\n"
                 f"已经私下联系过成员：{'是' if history else '否'}\n"
             ),
-            schema_hint={
-                "affects_downstream": "true|false，是否影响下游或存在不可逆风险",
-                "escalate": "true|false",
-                "reason": "string，60 字以内",
-            },
+            schema_hint={"escalate": "true|false", "reason": "string，60 字以内"},
         )
-        if not payload or ("escalate" not in payload and "affects_downstream" not in payload):
-            return risk["level"] == RiskLevel.CRITICAL.value, "模型未返回判断，按最保守规则处理"
-        should_escalate = bool(payload.get("affects_downstream", payload.get("escalate")))
-        return should_escalate, str(payload.get("reason", ""))[:200]
+        if not payload or "escalate" not in payload:
+            return False, "模型未返回升级判断，保留在看板待组长查看"
+        return bool(payload.get("escalate")), str(payload.get("reason", ""))[:200]
 
-    # -------------------------------------------------------------- composing
     def _compose(
         self,
         *,
@@ -191,22 +166,8 @@ class InterventionAgent:
         if self.llm.enabled:
             message = self._write(project, task, risk, member, audience, history, reason)
             if message:
-                if audience == "leader" or self._passes_member_tone_gate(message):
-                    return message
-        return self._fallback(task, risk, member, audience, history)
-
-    def _passes_member_tone_gate(self, message: str) -> bool:
-        """LLM-based tone gate for member-facing messages (never substring rules)."""
-        if not self.llm.enabled:
-            return True
-        verdict = self.llm.json(
-            system=MEMBER_TONE_GATE_SYSTEM,
-            user=f"待审核消息：\n{message}",
-            schema_hint={"pass": "true|false", "reason": "string"},
-        )
-        if not verdict or "pass" not in verdict:
-            return True
-        return bool(verdict.get("pass"))
+                return message
+        return ""
 
     def _write(
         self,
@@ -223,29 +184,26 @@ class InterventionAgent:
         report = (evidence or {}).get("report", "")
 
         if audience == "member":
-            system = f"{INTERVENTION_SYSTEM}\n\n{phase.briefing()}"
             instruction = (
                 f"给 {member['name'] if member else '这位成员'} 写一段话，不要写成通知。\n"
-                f"语气必须柔性、支持性，不能带任何对人的评价或指责。\n"
                 f"开头先说你能帮他做什么，不要提“系统检测到”。\n"
+                f"如果他其实已经在推进，这段话要让他觉得被理解而不是被怀疑。\n"
+                f"必须保留一句意思为“这不代表你没有投入”的话。\n"
                 f"结尾提一个很小的、具体的时间点或动作，让他容易答应。\n"
                 f"180 字以内，只用中文。"
             )
         else:
-            system = (
-                "你在给小组 Leader 写风险简报。不要官腔、不要绕弯子、不要客套免责。\n"
-                "简明犀利地指出哪位成员的哪项交付出了什么具体问题、卡住了谁、以及需要 Leader 拍板什么。\n"
-                f"{phase.briefing()}"
-            )
             instruction = (
-                f"负责人：{member['name'] if member else '未分配'}。\n"
-                "3 句话以内，直击要害：问题是什么 → 卡住了谁 → 建议立即做什么决定。\n"
+                "给 Leader 写一段风险摘要，他要在 30 秒内决定要不要动计划。\n"
+                "结构：事实 → 影响 → 已经做了什么 → 可选项 → 你建议的下一步。\n"
+                "不要评价成员，不要写“某某不靠谱”。\n"
+                "如果他其实不需要现在决定，就直说“可以先观察”。\n"
                 f"升级理由：{reason or '（未提供）'}\n"
-                "160 字以内，只用中文。"
+                "200 字以内，只用中文。"
             )
 
         return self.llm.text(
-            system=system,
+            system=f"{INTERVENTION_SYSTEM}\n\n{phase.briefing()}",
             user=(
                 f"## 上下文\n"
                 f"任务：{task['title'] if task else '项目整体'}\n"
@@ -258,45 +216,20 @@ class InterventionAgent:
             ),
         )
 
-    # --------------------------------------------------------------- fallback
-    def _fallback(
-        self,
-        task: dict[str, Any] | None,
-        risk: dict[str, Any],
-        member: dict[str, Any] | None,
-        audience: str,
-        history: list[dict[str, Any]],
-    ) -> str:
-        """Used only when no model is configured or the member tone gate fails."""
-        options = "；".join(option["label"] for option in risk.get("options", [])[:3])
-        if audience == "member":
-            return (
-                f"{member['name'] if member else '你好'}，「{task['title'] if task else '这个任务'}」"
-                f"这边有一个地方想跟你对齐：{risk['summary']}\n\n"
-                "如果你现在只有草稿、样例或半成品，也可以先放进来，我先帮你看看格式和缺什么。"
-                f"我能先做的是：{options}。你方便什么时候一起看一次？"
-            )
-        who = member["name"] if member else "未分配成员"
-        return (
-            f"【{task['title'] if task else '项目整体'}｜{who}】{risk['summary']} "
-            f"建议立即从以下选项中拍板：{options}。"
-        )
-
-    # ---------------------------------------------------------------- writing
     def _record(
         self,
         *,
         project_id: str,
         risk: dict[str, Any],
-        member: dict[str, Any] | None,
+        member_id: str | None,
         audience: str,
         channel: str,
         ladder_step: int,
         message: str,
         disclosure: dict[str, Any],
     ) -> dict[str, Any]:
-        assert_allowed_route(audience, channel)
-        member_id = member["id"] if member else None
+        if audience not in ALLOWED_AUDIENCES or channel not in ALLOWED_CHANNELS:
+            raise ValueError("communication policy violation: unsupported audience/channel")
         intervention = self.repo.add_intervention(
             project_id=project_id,
             risk_id=risk["id"],
@@ -307,7 +240,6 @@ class InterventionAgent:
             message=message,
             disclosure=disclosure,
         )
-        delivered_via = self.dispatcher.dispatch(intervention, member)
         self.repo.add_event(
             project_id=project_id,
             event_type="intervention.created",
@@ -316,7 +248,6 @@ class InterventionAgent:
                 "intervention_id": intervention["id"],
                 "risk_id": risk["id"],
                 "ladder_step": ladder_step,
-                "delivered_via": delivered_via,
             },
         )
         return intervention

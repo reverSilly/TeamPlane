@@ -162,6 +162,7 @@ class Repository:
         title: str,
         description: str = "",
         status: TaskStatus | str = TaskStatus.PROPOSED,
+        release_policy: str = "auto_pass",
         dependencies: list[str] | None = None,
         required_skills: list[str] | None = None,
         acceptance_criteria: list[str] | None = None,
@@ -176,11 +177,11 @@ class Repository:
         self._write(
             """
             INSERT INTO tasks
-              (id, project_id, manifest_key, title, description, status, dependencies_json,
+              (id, project_id, manifest_key, title, description, status, release_policy, dependencies_json,
                required_skills_json, acceptance_criteria_json, expected_artifacts_json,
                output_contract_id, estimated_hours, due_at, evidence_due_at,
                created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_id,
@@ -189,6 +190,7 @@ class Repository:
                 title,
                 description,
                 status.value if isinstance(status, TaskStatus) else str(status),
+                release_policy,
                 dumps(dependencies or []),
                 dumps(required_skills or []),
                 dumps(acceptance_criteria or []),
@@ -230,7 +232,9 @@ class Repository:
             "owner_id",
             "proposed_owner_id",
             "status",
+            "release_policy",
             "dependencies_json",
+            "upstream_context_json",
             "required_skills_json",
             "acceptance_criteria_json",
             "expected_artifacts_json",
@@ -293,17 +297,6 @@ class Repository:
             ),
         )
         return self.require_artifact(artifact_id)
-
-    shared_sample_sql = """SELECT * FROM artifacts WHERE task_id = ?
-        AND json_extract(metadata_json, '$.share_sample') = 1
-        ORDER BY version DESC, rowid DESC LIMIT 1"""
-
-    def latest_shared_sample(self, task_id):
-        return self._one(self.shared_sample_sql, (task_id,))
-
-    def handoff_check(self, artifact_id, task_id):
-        return self._one("SELECT * FROM handoff_checks WHERE artifact_id=? AND target_id=?",
-                         (artifact_id, task_id))
 
     def require_artifact(self, artifact_id: str) -> dict[str, Any]:
         artifact = self._one("SELECT * FROM artifacts WHERE id = ?", (artifact_id,))
@@ -640,6 +633,54 @@ class Repository:
 
     def touch_project(self, project_id: str) -> None:
         self._write("UPDATE projects SET updated_at = ? WHERE id = ?", (iso(), project_id))
+
+    def add_dag_preview(
+        self,
+        *,
+        project_id: str,
+        task_id: str,
+        action: str,
+        reason: str,
+        preview: dict[str, Any],
+    ) -> dict[str, Any]:
+        preview_id = new_id("prev")
+        now = iso()
+        self._write(
+            """
+            INSERT INTO dag_previews (
+                id, project_id, task_id, action, reason, preview_json, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+            """,
+            (preview_id, project_id, task_id, action, reason, dumps(preview), now),
+        )
+        return self.require_dag_preview(preview_id)
+
+    def require_dag_preview(self, preview_id: str) -> dict[str, Any]:
+        row = self._one("SELECT * FROM dag_previews WHERE id = ?", (preview_id,))
+        if not row:
+            raise ValueError(f"dag preview not found: {preview_id}")
+        return row
+
+    def list_dag_previews(
+        self, project_id: str, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        if status:
+            return self._all(
+                "SELECT * FROM dag_previews WHERE project_id = ? AND status = ? ORDER BY created_at DESC",
+                (project_id, status),
+            )
+        return self._all(
+            "SELECT * FROM dag_previews WHERE project_id = ? ORDER BY created_at DESC",
+            (project_id,),
+        )
+
+    def decide_dag_preview(self, preview_id: str, approved: bool) -> dict[str, Any]:
+        status = "approved" if approved else "rejected"
+        self._write(
+            "UPDATE dag_previews SET status = ?, decided_at = ? WHERE id = ?",
+            (status, iso(), preview_id),
+        )
+        return self.require_dag_preview(preview_id)
 
 
 def count_words(text: str) -> int:

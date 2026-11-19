@@ -9,9 +9,6 @@ from app.models import RiskLevel
 from app.phases import current_phase
 from app.repository import Repository
 
-# Fixed vocabulary, not fixed policy: the UI and the decision handler need to
-# know what kind of move a proposal is making. What the move *is* comes from the
-# model.
 ACTIONS = {
     "reduce_scope",
     "split_task",
@@ -23,7 +20,7 @@ ACTIONS = {
 
 
 class Replanner:
-    """Propose explicit, reversible moves. Never silently reassign people."""
+    """Propose explicit, reversible moves via LLM. No rule-based fallbacks."""
 
     def __init__(self, repository: Repository, llm: LLMClient, settings: Settings):
         self.repo = repository
@@ -55,13 +52,12 @@ class Replanner:
                 payload={
                     "replan_id": proposal["id"],
                     "risk_id": risk["id"],
-                    "method": "model" if self.llm.enabled else "fallback",
+                    "method": "model",
                 },
             )
             created.append(proposal)
         return created
 
-    # ------------------------------------------------------------------- model
     def _changes(
         self, project_id: str, risk: dict[str, Any], task: dict[str, Any] | None
     ) -> list[dict[str, Any]]:
@@ -69,7 +65,7 @@ class Replanner:
             asked = self._ask(project_id, risk, task)
             if asked:
                 return asked
-        return self._fallback(project_id, risk, task)
+        return []
 
     def _ask(
         self, project_id: str, risk: dict[str, Any], task: dict[str, Any] | None
@@ -151,68 +147,6 @@ class Replanner:
             "建议先缩小本轮范围或重排部分工作；任何人员调整都需征得成员同意。"
         )
 
-    # ---------------------------------------------------------------- fallback
-    def _fallback(
-        self, project_id: str, risk: dict[str, Any], task: dict[str, Any] | None
-    ) -> list[dict[str, Any]]:
-        if not task:
-            return []
-        target = self._lowest_load_member(project_id, exclude=task.get("owner_id"))
-
-        if risk["kind"] in {"no_evidence", "overdue", "workload", "scope_drift"}:
-            return [
-                {
-                    "action": "reduce_scope",
-                    "task_id": task["id"],
-                    "detail": "保留验收所必需的核心路径，把辅助图表/扩展功能移出本轮交付。",
-                    "target_member_id": None,
-                },
-                {
-                    "action": "split_task",
-                    "task_id": task["id"],
-                    "detail": "拆出一个 2 小时内可完成的样例/骨架工作包，便于先建立接口与证据。",
-                    "target_member_id": None,
-                },
-                {
-                    "action": "offer_reassignment",
-                    "task_id": task["id"],
-                    "detail": (
-                        f"若负责人同意，可把辅助工作转给 {target['name']}；必须先由双方确认范围。"
-                        if target
-                        else "当前没有适合接手的成员，优先缩小范围。"
-                    ),
-                    "target_member_id": target["id"] if target else None,
-                },
-            ]
-        return [
-            {
-                "action": "add_support",
-                "task_id": task["id"],
-                "detail": "由 Agent 先提供最小修复示例或 Mock 数据，保留原负责人继续推进。",
-                "target_member_id": task.get("owner_id"),
-            },
-            {
-                "action": "renegotiate_checkpoint",
-                "task_id": task["id"],
-                "detail": "把下一次检查点改为一个可验证的小交付，而不是笼统的完成比例。",
-                "target_member_id": task.get("owner_id"),
-            },
-        ]
-
-    def _lowest_load_member(self, project_id: str, exclude: str | None) -> dict[str, Any] | None:
-        members = [
-            member
-            for member in self.repo.list_members(project_id)
-            if member["role"] != "observer" and member["id"] != exclude
-        ]
-        if not members:
-            return None
-        load: dict[str, float] = {}
-        for task in self.repo.list_tasks(project_id):
-            if task.get("owner_id"):
-                load[task["owner_id"]] = load.get(task["owner_id"], 0.0) + task["estimated_hours"]
-        return min(members, key=lambda member: load.get(member["id"], 0.0))
-
     def decide(self, project_id: str, proposal_id: str, accepted: bool) -> dict[str, Any]:
         proposal = self.repo.require_replan(proposal_id)
         if proposal["project_id"] != project_id:
@@ -240,8 +174,6 @@ class Replanner:
                         message=(
                             f"{member['name']}，Leader 已同意先提供支持，"
                             f"而不是扩大「{task['title']}」的范围。"
-                            "我可以先给你一份最小修复示例和 Mock 数据，"
-                            "你确认后再决定是否采用。"
                         ),
                         disclosure={
                             "member_visible": True,

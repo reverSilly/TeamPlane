@@ -80,6 +80,11 @@ class DashboardService:
             "interventions": self.repo.list_interventions(project_id)[:20],
             "replans": replans,
             "pending_replans": sum(item["status"] == "proposed" for item in replans),
+            "pending_dag_previews": self.repo.list_dag_previews(project_id, status="pending"),
+            "manual_audit_queue": [
+                item for item in task_cards
+                if item.get("latest_evidence") and item["latest_evidence"].get("state") == "manual_review_required"
+            ],
             "events": self.repo.list_events(project_id, limit=30),
             "runs": self.repo.list_agent_runs(project_id)[:5],
             "display_contract": {
@@ -128,7 +133,6 @@ class DashboardService:
                 }
             )
 
-        # Teammates can see the entire project's tasks, statuses, artifacts, and risks.
         project_tasks = [
             {
                 "id": task["id"],
