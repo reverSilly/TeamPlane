@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -74,6 +75,7 @@ class CriterionVerdict(StrEnum):
     PARTIAL = "partial"
     NOT_MET = "not_met"
     UNCLEAR = "unclear"
+    NOT_APPLICABLE = "not_applicable"
 
 
 class CriterionReview(BaseModel):

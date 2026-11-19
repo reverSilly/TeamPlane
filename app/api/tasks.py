@@ -4,7 +4,8 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from app.schemas import ArtifactSubmit, BlockerCreate, ReviewDecision
+from app.schemas import ArtifactSubmit, BlockerCreate, HandoffCheck, ReviewDecision
+from app.services.handoffs import Handoffs
 
 router = APIRouter(prefix="/api", tags=["tasks"])
 
@@ -76,3 +77,8 @@ def review_task(
     else:
         task = context.artifacts.accept(task_id=task_id, note=body.note)
     return {"decision": body.decision, "task": task}
+
+
+@router.post("/tasks/{task_id}/handoffs/{artifact_id}/check")
+def confirm_handoff(task_id: str, artifact_id: str, body: HandoffCheck, request: Request):
+    return Handoffs(ctx(request).repo).confirm(task_id, artifact_id, **body.model_dump())

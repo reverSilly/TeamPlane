@@ -144,6 +144,16 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     finished_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS handoff_checks (
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    member_id TEXT NOT NULL REFERENCES members(id),
+    outcome TEXT NOT NULL CHECK(outcome IN ('passed','failed')),
+    note TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, target_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_task ON evidence_records(task_id);

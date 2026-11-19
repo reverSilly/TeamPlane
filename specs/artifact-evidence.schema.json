@@ -60,7 +60,7 @@
       "required": ["criterion", "verdict"],
       "properties": {
         "criterion": { "type": "string" },
-        "verdict": { "type": "string", "enum": ["met", "partial", "not_met", "unclear"] },
+        "verdict": { "type": "string", "enum": ["met", "partial", "not_met", "unclear", "not_applicable"] },
         "quote": { "type": "string" },
         "comment": { "type": "string" }
       }
