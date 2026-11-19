@@ -49,3 +49,54 @@ def test_manual_audit_equal_capabilities(client):
     body = res.json()
     assert body["task"]["status"] == "in_progress"
     assert len(body["actions_taken"]) == 3
+
+
+def test_artifact_full_team_download(client):
+    boot = client.get("/api/bootstrap").json()
+    project_id = boot["demo_project_id"]
+    member = next(m for m in boot["members"] if m["name"] == "陈可")
+    ws = client.get(f"/api/projects/{project_id}/members/{member['id']}/workspace").json()
+    task_id = ws["tasks"][0]["id"]
+
+    payload = b"\x89PNG\r\n\x1a\n\x00\x00hello-binary"
+    up = client.post(
+        f"/api/tasks/{task_id}/artifacts/upload",
+        data={"member_id": member["id"], "kind": "image"},
+        files={"file": ("demo.png", payload, "image/png")},
+    )
+    assert up.status_code == 200, up.text
+    art_id = up.json()["artifact"]["id"]
+
+    dl = client.get(f"/api/artifacts/{art_id}/download")
+    assert dl.status_code == 200
+    assert dl.content == payload
+
+
+def test_copilot_multi_turn_history_persists(client):
+    boot = client.get("/api/bootstrap").json()
+    project_id = boot["demo_project_id"]
+    member = next(m for m in boot["members"] if m["name"] == "陈可")
+
+    r1 = client.post(
+        f"/api/projects/{project_id}/copilot/leader",
+        json={"message": "第一轮问题"},
+    )
+    r2 = client.post(
+        f"/api/projects/{project_id}/copilot/leader",
+        json={"message": "第二轮追问"},
+    )
+    assert r1.status_code == 200 and r2.status_code == 200
+
+    hist = client.get(f"/api/projects/{project_id}/copilot/history").json()
+    assert [t["question"] for t in hist["turns"]] == ["第一轮问题", "第二轮追问"]
+
+    m1 = client.post(
+        f"/api/projects/{project_id}/members/{member['id']}/copilot",
+        json={"message": "我的下一步是什么？"},
+    )
+    assert m1.status_code == 200
+    mhist = client.get(
+        f"/api/projects/{project_id}/copilot/history",
+        params={"member_id": member["id"]},
+    ).json()
+    assert [t["question"] for t in mhist["turns"]] == ["我的下一步是什么？"]

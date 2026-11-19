@@ -663,6 +663,7 @@ class Repository:
     def touch_project(self, project_id: str) -> None:
         self._write("UPDATE projects SET updated_at = ? WHERE id = ?", (iso(), project_id))
 
+    # ------------------------------------------------------------ dag previews
     def add_dag_preview(
         self,
         *,
@@ -710,6 +711,37 @@ class Repository:
             (status, iso(), preview_id),
         )
         return self.require_dag_preview(preview_id)
+
+    # -------------------------------------------------------------- chat turns
+    def add_chat_turn(
+        self,
+        *,
+        project_id: str,
+        scope: str,
+        question: str,
+        reply: str,
+        mode: str,
+    ) -> dict[str, Any]:
+        turn_id = new_id("trn")
+        self._write(
+            """
+            INSERT INTO chat_turns (id, project_id, scope, question, reply, mode, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (turn_id, project_id, scope, question, reply, mode, iso()),
+        )
+        return self._one("SELECT * FROM chat_turns WHERE id = ?", (turn_id,))  # type: ignore[return-value]
+
+    def list_chat_turns(
+        self, project_id: str, scope: str, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        rows = self._all(
+            "SELECT * FROM chat_turns WHERE project_id = ? AND scope = ? "
+            "ORDER BY rowid DESC LIMIT ?",
+            (project_id, scope, limit),
+        )
+        rows.reverse()
+        return rows
 
 
 def count_words(text: str) -> int:

@@ -140,6 +140,16 @@ CREATE TABLE IF NOT EXISTS dag_previews (
     decided_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS chat_turns (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL,
+    question TEXT NOT NULL,
+    reply TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -164,6 +174,7 @@ CREATE INDEX IF NOT EXISTS idx_evidence_task ON evidence_records(task_id);
 CREATE INDEX IF NOT EXISTS idx_risks_project ON risks(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_dag_previews_project ON dag_previews(project_id, status);
+CREATE INDEX IF NOT EXISTS idx_chat_turns_scope ON chat_turns(project_id, scope, created_at);
 """
 
 

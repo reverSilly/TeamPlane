@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 
 from app.schemas import (
     ArtifactSubmit,
@@ -67,7 +69,7 @@ async def upload_artifact(
     kind: str = Form("document"),
     file: UploadFile = File(...),
 ) -> dict[str, Any]:
-    """Accept any file type (binary or text) via multipart upload."""
+    """Accept any file type (binary or text) via multipart upload without size caps."""
     raw = await file.read()
     artifact = ctx(request).artifacts.submit(
         task_id=task_id,
@@ -77,6 +79,35 @@ async def upload_artifact(
         raw_bytes=raw,
     )
     return {"artifact": artifact}
+
+
+@router.get("/artifacts/{artifact_id}/download")
+def download_artifact(artifact_id: str, request: Request) -> FileResponse:
+    """Full-team artifact download (append-only, no per-member ACLs, path-safe)."""
+    context = ctx(request)
+    item = context.repo.require_artifact(artifact_id)
+    content_path = item.get("content_path")
+    if not content_path:
+        raise HTTPException(status_code=404, detail="artifact has no local file")
+    path = Path(content_path).resolve()
+    base_dir = context.artifacts.artifact_dir.resolve()
+    if not path.is_relative_to(base_dir) or not path.is_file():
+        raise HTTPException(status_code=404, detail="artifact file not found")
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=item["filename"],
+    )
+
+
+@router.get("/projects/{project_id}/copilot/history")
+def copilot_history(
+    project_id: str, request: Request, member_id: str | None = None
+) -> dict[str, Any]:
+    """Return append-only multi-turn Copilot conversation history."""
+    scope = member_id or "leader"
+    turns = ctx(request).copilot.history(project_id, scope=scope)
+    return {"project_id": project_id, "scope": scope, "turns": turns}
 
 
 @router.post("/tasks/{task_id}/audit")
