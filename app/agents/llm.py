@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, TypeVar
+from typing import Any, Callable, Sequence, TypeVar
 
 from app.config import Settings
 from app.services.llm_runtime import (
@@ -18,18 +18,20 @@ T = TypeVar("T")
 class LLMClient:
     """Unified internal LLM facade backed by PydanticAIRuntime.
 
-    Preserves backwards-compatible `.enabled`, `.json()`, `.text()` hooks for
-    tests/stubs while exposing typed `.structured()` and `.json_result()` APIs
-    that strictly separate model/transport failures from valid empty results.
+    Exposes:
+    - `.run_agent(...)` / `.structured(...)`: native Pydantic AI multi-turn tool-calling
+      and strongly-typed Pydantic output loops.
+    - `.json_result(...)`: typed outcome wrapper separating failures from empty results.
+    - `.enabled`, `.json()`, `.text()`: backwards-compatible hooks for tests/stubs.
     """
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, model_override: Any = None):
         self.settings = settings
         self._runtime: PydanticAIRuntime | None = None
         self._client: Any = None
-        if settings.llm_api_key:
+        if model_override is not None or settings.llm_api_key:
             try:
-                self._runtime = PydanticAIRuntime(settings)
+                self._runtime = PydanticAIRuntime(settings, model_override=model_override)
                 self._client = self._runtime
             except Exception as exc:  # pragma: no cover - optional runtime init guard
                 logger.warning("Failed to initialize PydanticAIRuntime: %s", exc)
@@ -40,6 +42,45 @@ class LLMClient:
     def enabled(self) -> bool:
         return self._client is not None
 
+    @property
+    def supports_native_tools(self) -> bool:
+        """True when backed by an active PydanticAIRuntime (not a legacy dict stub)."""
+        return self._runtime is not None and self._client is self._runtime
+
+    def run_agent(
+        self,
+        *,
+        system: str,
+        user: str,
+        output_type: type[T],
+        tools: Sequence[Callable[..., Any]] | None = None,
+        temperature: float = 0.1,
+        request_limit: int = 12,
+    ) -> LLMCallOutcome[T]:
+        if not self.supports_native_tools or self._runtime is None:
+            return LLMCallOutcome(
+                ok=False,
+                error_kind="disabled",
+                error_message="Native Pydantic AI runtime is not enabled",
+            )
+        try:
+            value = self._runtime.run_agent(
+                system=system,
+                user=user,
+                output_type=output_type,
+                tools=tools,
+                temperature=temperature,
+                request_limit=request_limit,
+            )
+            return LLMCallOutcome(ok=True, value=value)
+        except LLMRuntimeError as exc:
+            logger.warning("LLM agent call failed (%s): %s", exc.kind, exc.message)
+            return LLMCallOutcome(
+                ok=False,
+                error_kind=exc.kind,
+                error_message=exc.message,
+            )
+
     def structured(
         self,
         *,
@@ -49,28 +90,14 @@ class LLMClient:
         temperature: float = 0.1,
         request_limit: int = 8,
     ) -> LLMCallOutcome[T]:
-        if not self.enabled or self._runtime is None:
-            return LLMCallOutcome(
-                ok=False,
-                error_kind="disabled",
-                error_message="LLM runtime is not enabled",
-            )
-        try:
-            value = self._runtime.run_structured(
-                system=system,
-                user=user,
-                output_type=output_type,
-                temperature=temperature,
-                request_limit=request_limit,
-            )
-            return LLMCallOutcome(ok=True, value=value)
-        except LLMRuntimeError as exc:
-            logger.warning("LLM structured call failed (%s): %s", exc.kind, exc.message)
-            return LLMCallOutcome(
-                ok=False,
-                error_kind=exc.kind,
-                error_message=exc.message,
-            )
+        return self.run_agent(
+            system=system,
+            user=user,
+            output_type=output_type,
+            tools=None,
+            temperature=temperature,
+            request_limit=request_limit,
+        )
 
     def json_result(
         self,

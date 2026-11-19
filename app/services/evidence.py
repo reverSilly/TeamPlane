@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
 
 from app.agents.llm import LLMClient
 from app.config import Settings
@@ -18,6 +20,16 @@ from app.schemas import ManualAuditAction
 from app.services.extractors import ExtractorRegistry, resolve_artifact_path
 
 logger = logging.getLogger(__name__)
+
+
+class AuditAgentOutput(BaseModel):
+    """Structured final output of the Pydantic AI tool-using Audit Agent."""
+
+    report: str = Field(description="基于产物原文的自然语言审计报告")
+    reviews: list[CriterionReview] = Field(
+        default_factory=list,
+        description="逐条验收约束的原文引用与对齐说明",
+    )
 
 
 class EvidenceChecker:
@@ -124,6 +136,9 @@ class EvidenceChecker:
             )
 
         prompt = self._build_prompt(project, task, artifact, content, note, manifest)
+        if self.llm.supports_native_tools:
+            return self._audit_with_pydantic_ai(project, task, artifact, prompt)
+
         outcome = self.llm.json_result(
             system=self._system(),
             user=prompt,
@@ -167,6 +182,97 @@ class EvidenceChecker:
             )
 
         return self._execute_agent_payload(project, task, artifact, outcome.value)
+
+    def _audit_with_pydantic_ai(
+        self,
+        project: dict[str, Any],
+        task: dict[str, Any],
+        artifact: dict[str, Any],
+        prompt: str,
+    ) -> EvidenceResult:
+        """Run native Pydantic AI tool-calling loop with staged atomic side effects.
+
+        Control-plane tools record into `staged_calls` during the LLM loop and are
+        committed to the repository ONLY after the agent finishes cleanly with a
+        validated `AuditAgentOutput`, eliminating half-applied states on unstable APIs.
+        """
+        staged_calls: list[dict[str, Any]] = []
+        policy = task.get("release_policy") or ReleasePolicy.AUTO_PASS.value
+
+        def notify_member(message: str) -> str:
+            """向负责该任务的成员发送友善、对事不对人、无任何人格评价的进度反馈。"""
+            cleaned = message.strip()
+            if not cleaned:
+                return "忽略：反馈内容不能为空。"
+            staged_calls.append({"tool": "notify_member", "message": cleaned})
+            return "已暂存成员反馈，将在审计完成时发送。"
+
+        def report_to_leader(message: str, needs_intervention: bool = False) -> str:
+            """向组长汇报简明犀利的事实进度、卡点或第一层 Spec 调整建议。"""
+            cleaned = message.strip()
+            if not cleaned:
+                return "忽略：汇报内容不能为空。"
+            staged_calls.append(
+                {
+                    "tool": "report_to_leader",
+                    "message": cleaned,
+                    "needs_intervention": bool(needs_intervention),
+                }
+            )
+            return "已暂存组长汇报，将在审计完成时写入。"
+
+        def update_task_node_state(
+            new_status: Literal[
+                "in_progress", "needs_revision", "accepted", "evidence_received"
+            ],
+            progress_summary: str,
+        ) -> str:
+            """更新第二层执行状态 DAG 上该任务节点的状态并触发下游 Hook（受放行策略约束）。"""
+            staged_calls.append(
+                {
+                    "tool": "update_task_node_state",
+                    "new_status": new_status,
+                    "progress_summary": progress_summary.strip(),
+                }
+            )
+            if new_status == "accepted" and policy == ReleasePolicy.LEADER_GATE.value:
+                return "已暂存状态更新：由于该节点设为 leader_gate，提交时将保持 evidence_received 并提醒组长终审。"
+            return f"已暂存状态更新为 {new_status}，将在审计完成时原子提交。"
+
+        outcome = self.llm.run_agent(
+            system=self._system(native_tools=True),
+            user=prompt,
+            output_type=AuditAgentOutput,
+            tools=[notify_member, report_to_leader, update_task_node_state],
+            temperature=0.1,
+            request_limit=10,
+        )
+        if not outcome.ok or outcome.value is None:
+            self.repo.add_event(
+                project_id=project["id"],
+                event_type="audit.failed",
+                actor="agent:audit-agent",
+                payload={
+                    "task_id": task["id"],
+                    "artifact_id": artifact["id"],
+                    "error_kind": outcome.error_kind,
+                    "error_message": outcome.error_message[:300],
+                    "discarded_staged_calls": len(staged_calls),
+                },
+            )
+            return self._manual_fallback(
+                project=project,
+                task=task,
+                artifact=artifact,
+                reason=f"模型工具调用失败（{outcome.error_kind or 'unknown'}），未写入半成品操作，已转入人工审核台。",
+            )
+
+        payload = {
+            "report": outcome.value.report,
+            "reviews": [r.model_dump() for r in outcome.value.reviews],
+            "tool_calls": staged_calls,
+        }
+        return self._execute_agent_payload(project, task, artifact, payload)
 
     def apply_manual_audit(
         self,
@@ -420,9 +526,9 @@ class EvidenceChecker:
         )
 
     # ----------------------------------------------------------------- helpers
-    def _system(self) -> str:
+    def _system(self, *, native_tools: bool = False) -> str:
         phase = current_phase(self.settings)
-        return (
+        base = (
             "你是 TeamPlane 的 CI/CD 审计 Agent。你只能读取第一层 Spec（任务目标、验收约束、边契约）"
             "并通过工具更新第二层执行状态与通知，绝不能篡改第一层 Spec。\n"
             f"当前项目阶段：{phase.label}。\n"
@@ -431,8 +537,10 @@ class EvidenceChecker:
             "可调用 notify_member 给出友善、对事不对人、无任何人格评价的反馈；\n"
             "2. 如需组长关注或遇到卡点/契约冲突，调用 report_to_leader 给出简明犀利的事实摘要；\n"
             "3. 调用 update_task_node_state 更新第二层节点状态（in_progress / needs_revision / accepted / evidence_received）；\n"
-            "4. 只输出合法 JSON。"
         )
+        if native_tools:
+            return base + "4. 完成必要的工具调用后，输出结构化审计报告与逐条原文引用。"
+        return base + "4. 只输出合法 JSON。"
 
     def _build_prompt(
         self,

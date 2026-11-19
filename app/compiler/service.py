@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from app.agents.llm import LLMClient
 from app.compiler.models import (
@@ -20,12 +20,24 @@ from app.services.extractors import ExtractorRegistry, resolve_artifact_path
 from app.utils import iso, new_id, safe_filename
 
 
+class CompilerProposalOutput(BaseModel):
+    """Structured output of the Pydantic AI Project Compiler Agent."""
+
+    summary: str = Field(description="一句话概括本轮草稿调整")
+    operations: list[SpecPatchOperation] = Field(
+        default_factory=list,
+        description="待应用的 Spec DAG 局部结构变更操作列表",
+    )
+
+
 class CompilerModuleService:
     """Stand-alone Project Compiler module.
 
     Decoupled from Core SQLite tables:
     - Manages multi-source input docs (upload / Canvas / LMS / paste) via ExtractorRegistry.
     - Reads member capability profiles via ProfileService (read-only).
+    - Uses native Pydantic AI read-only inspection tools (`list_source_docs`,
+      `inspect_source_doc`, `get_member_profiles`, `get_current_manifest`) when enabled.
     - Supports multi-turn interactive drafting and partial structural DAG edits
       (including task reassignment, which is strictly a Layer 1 Spec change).
     - Delivers validated ProjectManifest or Layer 1 preview payloads to Core;
@@ -308,6 +320,14 @@ class CompilerModuleService:
         members: list[dict[str, Any]],
         project_meta: dict[str, Any],
     ) -> tuple[list[SpecPatchOperation], str]:
+        if self.llm.supports_native_tools:
+            return self._propose_ops_with_pydantic_ai(
+                session=session,
+                instruction=instruction,
+                members=members,
+                project_meta=project_meta,
+            )
+
         profiles_summary = self.profiles.summarize_for_compiler(session.project_id, members)
         doc_snippets = []
         for doc in session.source_docs[:6]:
@@ -364,6 +384,74 @@ class CompilerModuleService:
             if isinstance(item, dict) and item.get("op") and item.get("task_key"):
                 parsed.append(SpecPatchOperation.model_validate(item))
         return parsed, str(outcome.value.get("summary") or "")
+
+    def _propose_ops_with_pydantic_ai(
+        self,
+        *,
+        session: CompilerDraftSession,
+        instruction: str,
+        members: list[dict[str, Any]],
+        project_meta: dict[str, Any],
+    ) -> tuple[list[SpecPatchOperation], str]:
+        """Run native Pydantic AI Compiler Agent with read-only document & profile tools."""
+
+        def list_source_docs() -> list[dict[str, Any]]:
+            """列出当前编译会话中已上传或导入的项目资料清单。"""
+            return [
+                {
+                    "doc_id": doc.id,
+                    "filename": doc.filename,
+                    "channel": doc.channel,
+                    "char_count": doc.char_count,
+                }
+                for doc in session.source_docs
+            ]
+
+        def inspect_source_doc(doc_id: str, offset: int = 0, limit: int = 4000) -> dict[str, Any]:
+            """按需分段读取指定项目资料的文本内容。"""
+            return self.inspect_source_doc(
+                session.project_id, session.id, doc_id, offset=offset, limit=limit
+            )
+
+        def get_member_profiles() -> list[dict[str, Any]]:
+            """从独立人物画像模块获取小组成员的能力标签、偏好角色与每周可用工时。"""
+            return self.profiles.summarize_for_compiler(session.project_id, members)
+
+        def get_current_manifest() -> dict[str, Any]:
+            """获取当前第一层 Spec DAG 候选清单与负责人覆盖表。"""
+            return {
+                "manifest": session.candidate_manifest,
+                "owner_overrides": session.owner_overrides,
+            }
+
+        outcome = self.llm.run_agent(
+            system=(
+                "你是 TeamPlane 的独立 Project Compiler Agent。你可以调用只读工具按需查阅项目资料、"
+                "成员人物画像和当前第一层 Spec DAG，再输出严格合法的局部结构变更操作（支持 update_task / "
+                "reassign_task / add_task / remove_task）。不得引入依赖环路或未知 task_key，改派负责人必须填写准确的 member_id。"
+            ),
+            user=json.dumps(
+                {
+                    "project": project_meta,
+                    "instruction": instruction,
+                    "source_doc_count": len(session.source_docs),
+                    "recent_turns": [t.model_dump(mode="json") for t in session.turns[-5:]],
+                },
+                ensure_ascii=False,
+            ),
+            output_type=CompilerProposalOutput,
+            tools=[
+                list_source_docs,
+                inspect_source_doc,
+                get_member_profiles,
+                get_current_manifest,
+            ],
+            temperature=0.1,
+            request_limit=12,
+        )
+        if not outcome.ok or outcome.value is None:
+            return [], f"Compiler Agent 调用失败（{outcome.error_kind}），请重试或直接提交结构化变更。"
+        return outcome.value.operations, outcome.value.summary
 
     # --------------------------------------------------- Core delivery payload
     def build_preview_payload(

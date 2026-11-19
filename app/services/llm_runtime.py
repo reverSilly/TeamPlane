@@ -6,7 +6,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any, Callable, Generic, Sequence, TypeVar
 
 import httpx
 from tenacity import (
@@ -124,9 +124,12 @@ class PydanticAIRuntime:
     - Failures always raise `LLMRuntimeError` instead of silently returning empty data.
     """
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, model_override: Any = None):
         self.settings = settings
-        self._model = self._build_model(settings) if settings.llm_api_key else None
+        if model_override is not None:
+            self._model = model_override
+        else:
+            self._model = self._build_model(settings) if settings.llm_api_key else None
 
     @property
     def enabled(self) -> bool:
@@ -185,21 +188,23 @@ class PydanticAIRuntime:
             return FallbackModel(primary, secondary)
         return primary
 
-    async def run_structured_async(
+    async def run_agent_async(
         self,
         *,
         system: str,
         user: str,
         output_type: type[T],
+        tools: Sequence[Callable[..., Any]] | None = None,
         temperature: float = 0.1,
-        request_limit: int = 8,
+        request_limit: int = 12,
     ) -> T:
+        """Run a native Pydantic AI multi-turn tool-calling agent with typed output."""
         if self._model is None:
             raise LLMRuntimeError("disabled", "LLM runtime is not configured")
         from pydantic_ai import Agent, ModelSettings, UsageLimits
 
         resolved_output: Any = output_type
-        if self.settings.llm_output_mode == "prompted":
+        if self.settings.llm_output_mode == "prompted" and output_type is not str:
             from pydantic_ai import PromptedOutput
 
             resolved_output = PromptedOutput(output_type)
@@ -210,6 +215,9 @@ class PydanticAIRuntime:
             instructions=system,
             retries=self.settings.llm_max_output_retries,
         )
+        for fn in tools or []:
+            agent.tool_plain(fn, retries=self.settings.llm_max_tool_retries)
+
         try:
             result = await asyncio.wait_for(
                 agent.run(
@@ -223,10 +231,51 @@ class PydanticAIRuntime:
         except asyncio.TimeoutError as exc:
             raise LLMRuntimeError(
                 "timeout",
-                f"LLM structured call exceeded {self.settings.llm_request_timeout_seconds}s deadline",
+                f"LLM agent call exceeded {self.settings.llm_request_timeout_seconds}s deadline",
             ) from exc
+        except LLMRuntimeError:
+            raise
         except Exception as exc:
             raise LLMRuntimeError("model_error", str(exc)) from exc
+
+    def run_agent(
+        self,
+        *,
+        system: str,
+        user: str,
+        output_type: type[T],
+        tools: Sequence[Callable[..., Any]] | None = None,
+        temperature: float = 0.1,
+        request_limit: int = 12,
+    ) -> T:
+        return _run_coro_sync(
+            self.run_agent_async(
+                system=system,
+                user=user,
+                output_type=output_type,
+                tools=tools,
+                temperature=temperature,
+                request_limit=request_limit,
+            )
+        )
+
+    async def run_structured_async(
+        self,
+        *,
+        system: str,
+        user: str,
+        output_type: type[T],
+        temperature: float = 0.1,
+        request_limit: int = 8,
+    ) -> T:
+        return await self.run_agent_async(
+            system=system,
+            user=user,
+            output_type=output_type,
+            tools=None,
+            temperature=temperature,
+            request_limit=request_limit,
+        )
 
     def run_structured(
         self,
@@ -237,14 +286,13 @@ class PydanticAIRuntime:
         temperature: float = 0.1,
         request_limit: int = 8,
     ) -> T:
-        return _run_coro_sync(
-            self.run_structured_async(
-                system=system,
-                user=user,
-                output_type=output_type,
-                temperature=temperature,
-                request_limit=request_limit,
-            )
+        return self.run_agent(
+            system=system,
+            user=user,
+            output_type=output_type,
+            tools=None,
+            temperature=temperature,
+            request_limit=request_limit,
         )
 
     async def run_text_async(
@@ -254,38 +302,18 @@ class PydanticAIRuntime:
         user: str,
         temperature: float = 0.3,
     ) -> str:
-        if self._model is None:
-            raise LLMRuntimeError("disabled", "LLM runtime is not configured")
-        from pydantic_ai import Agent, ModelSettings, UsageLimits
-
-        agent = Agent(
-            self._model,
+        raw = await self.run_agent_async(
+            system=system,
+            user=user,
             output_type=str,
-            instructions=system,
-            retries=self.settings.llm_max_output_retries,
+            tools=None,
+            temperature=temperature,
+            request_limit=4,
         )
-        try:
-            result = await asyncio.wait_for(
-                agent.run(
-                    user,
-                    model_settings=ModelSettings(temperature=temperature),
-                    usage_limits=UsageLimits(request_limit=4),
-                ),
-                timeout=self.settings.llm_request_timeout_seconds,
-            )
-            text = (result.output or "").strip()
-            if not text:
-                raise LLMRuntimeError("empty_output", "Model returned empty text")
-            return text
-        except asyncio.TimeoutError as exc:
-            raise LLMRuntimeError(
-                "timeout",
-                f"LLM text call exceeded {self.settings.llm_request_timeout_seconds}s deadline",
-            ) from exc
-        except LLMRuntimeError:
-            raise
-        except Exception as exc:
-            raise LLMRuntimeError("model_error", str(exc)) from exc
+        text = (raw or "").strip()
+        if not text:
+            raise LLMRuntimeError("empty_output", "Model returned empty text")
+        return text
 
     def run_text(self, *, system: str, user: str, temperature: float = 0.3) -> str:
         return _run_coro_sync(
