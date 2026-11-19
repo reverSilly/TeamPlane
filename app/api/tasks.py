@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, File, Form, Request, UploadFile
 
-from app.schemas import ArtifactSubmit, BlockerCreate, HandoffCheck, ReviewDecision
-from app.services.handoffs import Handoffs
+from app.schemas import ArtifactSubmit, BlockerCreate, ReviewDecision
 
 router = APIRouter(prefix="/api", tags=["tasks"])
 
@@ -48,6 +47,26 @@ def submit_artifact(
     return {"artifact": artifact}
 
 
+@router.post("/tasks/{task_id}/artifacts/upload")
+async def upload_artifact(
+    task_id: str,
+    request: Request,
+    member_id: str = Form(...),
+    kind: str = Form("document"),
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Accept any file type (binary or text) via multipart upload."""
+    raw = await file.read()
+    artifact = ctx(request).artifacts.submit(
+        task_id=task_id,
+        member_id=member_id,
+        filename=file.filename or "upload.bin",
+        kind=kind,
+        raw_bytes=raw,
+    )
+    return {"artifact": artifact}
+
+
 @router.post("/tasks/{task_id}/blockers")
 def report_blocker(
     task_id: str, body: BlockerCreate, request: Request
@@ -77,8 +96,3 @@ def review_task(
     else:
         task = context.artifacts.accept(task_id=task_id, note=body.note)
     return {"decision": body.decision, "task": task}
-
-
-@router.post("/tasks/{task_id}/handoffs/{artifact_id}/check")
-def confirm_handoff(task_id: str, artifact_id: str, body: HandoffCheck, request: Request):
-    return Handoffs(ctx(request).repo).confirm(task_id, artifact_id, **body.model_dump())

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -69,10 +69,3 @@ class ReviewDecision(BaseModel):
 class InterventionAck(BaseModel):
     member_id: str
     note: str = ""
-
-
-class HandoffCheck(BaseModel):
-    member_id: str
-    outcome: Literal["passed", "failed"]
-    note: str = Field(min_length=1, max_length=1000)
-    unblock: bool = False

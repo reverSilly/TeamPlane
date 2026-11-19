@@ -35,12 +35,7 @@ def blank_client(tmp_path):
 
 
 class StubModel:
-    """A stand-in for the model so tests can drive the gates deterministically.
-
-    It answers by looking at which system prompt is asking, which is exactly the
-    dispatch a real model performs implicitly. Anything it does not recognise
-    returns None, i.e. "the model gave nothing back".
-    """
+    """A stand-in for the model so tests can drive the gates deterministically."""
 
     def __init__(self) -> None:
         self.checker = {
@@ -52,7 +47,6 @@ class StubModel:
                 "而契约 C1 要求 user_id / distance_km，下游按契约取值会拿到空。\n"
                 "建议在下游动手之前先把字段对齐。"
             ),
-            "recommendation": "revise",
             "reviews": [
                 {
                     "criterion": "字段符合 C1 契约",
@@ -134,11 +128,10 @@ def stubbed(tmp_path):
     stub = StubModel()
 
     llm = app.state.ctx.llm
-    llm._client = object()  # makes .enabled true without touching the network
+    llm._client = object()
     llm.json = stub.json
     llm.text = stub.text
 
-    # Give the assignment stub real task keys and member names for this project.
     repo = app.state.ctx.repo
     project = repo.list_projects()[0]
     tasks = repo.list_tasks(project["id"])

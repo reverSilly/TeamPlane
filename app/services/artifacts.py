@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +21,10 @@ class ArtifactService:
         member_id: str,
         filename: str,
         kind: str,
-        content: str | None,
-        external_uri: str | None,
-        metadata: dict[str, Any],
+        content: str | None = None,
+        external_uri: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        raw_bytes: bytes | None = None,
     ) -> dict[str, Any]:
         task = self.repo.require_task(task_id)
         member = self.repo.require_member(member_id)
@@ -30,22 +32,29 @@ class ArtifactService:
             raise ValueError("member and task belong to different projects")
         if task.get("owner_id") != member_id:
             raise PermissionError("members may only submit artifacts for their own tasks")
-        if not content and not external_uri:
-            raise ValueError("either content or external_uri is required")
-        if task["status"] == TaskStatus.BLOCKED.value:
-            # A new artifact can still be a useful part of unblocking; keep status
-            # untouched until the member resolves the blocker explicitly.
-            pass
+        if content is None and raw_bytes is None and not external_uri:
+            raise ValueError("either content, file bytes, or external_uri is required")
+
         filename = safe_filename(filename)
         artifact_id = new_id("art")
         content_path: str | None = None
-        if content is not None:
+        if raw_bytes is not None:
+            directory = self.artifact_dir / task["project_id"] / task_id
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / f"{artifact_id}_{filename}"
+            target.write_bytes(raw_bytes)
+            content_path = str(target)
+            sha = hashlib.sha256(raw_bytes).hexdigest()
+        elif content is not None:
             directory = self.artifact_dir / task["project_id"] / task_id
             directory.mkdir(parents=True, exist_ok=True)
             target = directory / f"{artifact_id}_{filename}"
             target.write_text(content, encoding="utf-8")
             content_path = str(target)
-        sha = sha256_text(content if content is not None else (external_uri or ""))
+            sha = sha256_text(content)
+        else:
+            sha = sha256_text(external_uri or "")
+
         artifact = self.repo.add_artifact(
             project_id=task["project_id"],
             task_id=task_id,
@@ -55,7 +64,7 @@ class ArtifactService:
             content_path=content_path,
             external_uri=external_uri,
             sha256=sha,
-            metadata=metadata,
+            metadata=metadata or {},
         )
         if task["status"] != TaskStatus.ACCEPTED.value:
             self.repo.update_task(task_id, status=TaskStatus.EVIDENCE_RECEIVED.value)
@@ -95,12 +104,7 @@ class ArtifactService:
     def accept(
         self, *, task_id: str, actor: str = "human:leader", note: str = ""
     ) -> dict[str, Any]:
-        """Record that a person accepted this work.
-
-        The checker only writes reports. This is the one place where work becomes
-        accepted, and it is always a human call backed by at least one evidence
-        record.
-        """
+        """Record that a person accepted this work."""
         task = self.repo.require_task(task_id)
         evidence = self.repo.latest_evidence(task_id)
         if not evidence:
@@ -191,5 +195,5 @@ class ArtifactService:
             "contracts": contracts,
             "upstream": upstream,
             "latest_evidence": self.repo.latest_evidence(task_id),
-            "context_policy": "minimum-sufficient: no unrelated members' private data",
+            "context_policy": "project-transparent: all project tasks and artifacts are visible",
         }

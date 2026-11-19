@@ -33,17 +33,10 @@ BINARY_FORMATS = {
 
 
 class EvidenceChecker:
-    """Read an artifact and write a report about it.
+    """Read an artifact and write a natural-language report about it.
 
-    This used to be a rule engine that compared word counts, placeholder
-    patterns and JSON field names. That approach broke on everything except
-    code: a two-line chart caption is finished work, and a legitimate TODO list
-    in a report was scored as an unfinished deliverable.
-
-    Now the checker reads the artifact the way a careful reader would, writes a
-    report that quotes what it is responding to, and recommends one of three
-    next moves. It never accepts or rejects anything. Acceptance is recorded
-    separately, by a person.
+    The checker never accepts, rejects, or emits a verdict/recommendation.
+    Acceptance is recorded separately, by a person reading the report.
     """
 
     def __init__(
@@ -77,7 +70,6 @@ class EvidenceChecker:
                 state=result.state.value,
                 summary=result.summary,
                 report=result.report,
-                recommendation=result.recommendation,
                 model=result.model,
                 reviews=[review.model_dump(mode="json") for review in result.reviews],
             )
@@ -91,7 +83,6 @@ class EvidenceChecker:
                     "task_id": task["id"],
                     "artifact_id": artifact["id"],
                     "state": result.state.value,
-                    "recommendation": result.recommendation,
                     "model": result.model,
                     "unmet": [
                         review.criterion
@@ -124,22 +115,20 @@ class EvidenceChecker:
                     "如果可以，请补充一份文字说明（做了什么、结论是什么、哪些地方还没做），"
                     "或者把关键内容导出成文本再交一次。"
                 ),
-                recommendation="need_more_info",
                 reviews=[],
                 model="",
             )
 
         prompt = self._build_prompt(project, task, artifact, content, unreadable_reason, manifest)
         payload = self.llm.json(
-            system=self._system(project),
+            system=self._system(),
             user=prompt,
             schema_hint={
                 "report": "string，多段自然语言报告，引用产物原文",
-                "recommendation": "accept | revise | need_more_info",
                 "reviews": [
                     {
                         "criterion": "string，照抄验收项",
-                        "verdict": "met | partial | not_met | unclear | not_applicable",
+                        "verdict": "met | partial | not_met | unclear",
                         "quote": "string，产物中的原文片段",
                         "comment": "string，为什么这样读",
                     }
@@ -150,8 +139,7 @@ class EvidenceChecker:
         if payload:
             return self._from_payload(project, task, artifact, payload)
 
-        # Model unavailable or unparsable: say so instead of inventing a verdict.
-        fallback = self.llm.text(system=self._system(project), user=prompt)
+        fallback = self.llm.text(system=self._system(), user=prompt)
         return EvidenceResult(
             artifact_id=artifact["id"],
             task_id=task["id"],
@@ -163,14 +151,13 @@ class EvidenceChecker:
                 "当前没有可用的模型，所以这份产物还没有被读过。"
                 "它既不算通过，也不算不通过——只是还没人（或模型）看过。"
             ),
-            recommendation="need_more_info",
             reviews=[],
             model=self.settings.llm_model if self.llm.enabled else "",
         )
 
     # ----------------------------------------------------------------- helpers
-    def _system(self, project) -> str:
-        phase = current_phase(self.settings, project)
+    def _system(self) -> str:
+        phase = current_phase(self.settings)
         return f"{CHECKER_SYSTEM}\n\n{phase.briefing()}"
 
     def _build_prompt(
@@ -196,6 +183,14 @@ class EvidenceChecker:
                 )
 
         upstream = task.get("dependencies") or []
+        expected = [
+            f"{item.get('title', '')}（{item.get('artifact_kind', 'document')}）"
+            for item in (task.get("expected_artifacts") or [])
+        ]
+        submitted = [
+            f"{item['filename']} v{item['version']}"
+            for item in self.repo.list_artifacts(task["id"])
+        ]
         excerpt = content[:MAX_CHARS]
         truncated = len(content) > MAX_CHARS
 
@@ -204,23 +199,20 @@ class EvidenceChecker:
             f"## 验收项（逐条回应，不要合并）\n"
             + ("\n".join(f"{index + 1}. {item}" for index, item in enumerate(criteria)) or "（未声明）")
             + "\n\n"
+            + (f"## 声明的交付物清单\n{', '.join(expected)}\n" if expected else "")
+            + (f"## 已提交产物历史\n{', '.join(submitted)}\n\n" if submitted else "\n")
             + ("## 上下游契约\n" + "\n".join(contracts) + "\n\n" if contracts else "")
             + (f"## 上游任务\n{', '.join(upstream)}\n\n" if upstream else "")
-            + f"## 产物\n文件名：{artifact['filename']}（类型 {artifact['kind']}）\n"
+            + f"## 本次审读产物\n文件名：{artifact['filename']}（类型 {artifact['kind']}）\n"
             + (f"读取说明：{note}\n" if note else "")
             + f"\n```\n{excerpt}\n```\n"
             + (f"\n（内容较长，只截取了前 {MAX_CHARS} 字；请说明你的判断可能受此限制。）\n" if truncated else "")
             + "\n## 输出要求\n"
-            "- report：写给这位成员看的报告。先说这份产物现在能支撑什么，再说缺什么。"
-            "数据样例无法证明代码没有空实现。与当前产物类型无关的验收项请用 not_applicable 并说明原因。"
-            "字段名须精确匹配，单位未知时请作者核实。给作者和接收人各一个可执行动作。"
-            "引用原文说明你依据的是哪一段，不要只给结论。\n"
-            "- recommendation：accept（可以进入人工确认）/ revise（建议再改一版）/ "
-            "need_more_info（信息不足，需要作者补充说明）。\n"
-            "- reviews：每条验收项一条，verdict 只能是 met/partial/not_met/unclear/not_applicable，"
+            "- report：写给成员和组长看的自然语言审读报告。先说这份产物现在能支撑什么，再说缺什么。"
+            "引用原文说明你依据的是哪一段，不要替人做决定。\n"
+            "- reviews：每条验收项一条，verdict 只能是 met/partial/not_met/unclear，"
             "quote 必须是产物里真实存在的原文，找不到就留空并在 comment 里说明。\n"
-            "- 不要评价成员本人，不要猜测他投入了多少时间。"
-            "没有找到某条证据，只说“这份产物里没有看到”，不要说“没做”。\n"
+            "- 不要评价成员本人，不要猜测他投入了多少时间。\n"
         )
 
     def _from_payload(
@@ -250,10 +242,6 @@ class EvidenceChecker:
                 )
             )
 
-        recommendation = str(payload.get("recommendation", "")).lower()
-        if recommendation not in {"accept", "revise", "need_more_info"}:
-            recommendation = "need_more_info"
-
         report = str(payload.get("report", "")).strip()
         if not report:
             report = "模型没有写出报告正文；请人工判断这份产物。"
@@ -262,23 +250,17 @@ class EvidenceChecker:
             artifact_id=artifact["id"],
             task_id=task["id"],
             state=EvidenceState.REVIEWED,
-            summary=self._summarize(report, recommendation, len(reviews)),
+            summary=self._summarize(report, len(reviews)),
             report=report,
-            recommendation=recommendation,
             reviews=reviews,
             model=self.settings.llm_model,
         )
 
     @staticmethod
-    def _summarize(report: str, recommendation: str, review_count: int) -> str:
+    def _summarize(report: str, review_count: int) -> str:
         head = " ".join(report.replace("\n", " ").split())
-        head = head[:110] + ("…" if len(head) > 110 else "")
-        label = {
-            "accept": "建议确认",
-            "revise": "建议再改一版",
-            "need_more_info": "需要补充信息",
-        }.get(recommendation, recommendation)
-        return f"[{label} · {review_count} 条意见] {head}"
+        head = head[:120] + ("…" if len(head) > 120 else "")
+        return f"[{review_count} 条审读意见] {head}"
 
     def _read_content(self, artifact: dict[str, Any]) -> tuple[str | None, str]:
         """Return (text, note). ``text`` is None when the model cannot read it."""
@@ -341,7 +323,6 @@ def describe_reviews(reviews: list[dict[str, Any]]) -> str:
 
 
 def load_reviews(evidence: dict[str, Any]) -> list[dict[str, Any]]:
-    """Reviews are stored as JSON text; tolerate old rows that only have checks."""
     raw = evidence.get("reviews")
     if isinstance(raw, list):
         return raw

@@ -75,17 +75,7 @@ reason 说明你从哪些事实看出来，长度不超过 80 字。"""
 
 
 class Reconciler:
-    """Read the current state and ask the model what deserves attention.
-
-    The previous version was a pile of thresholds: due_at < now, evidence_due
-    minus 72 hours, load > available_hours * 1.15. Those numbers encoded
-    assumptions about how student teams work, and they fired on the wrong things:
-    an empty repository in week one is normal, an empty repository in December is
-    not. The model reads the whole picture and decides.
-
-    What stays deterministic is only what is not a judgement: which tasks exist,
-    what artifacts arrived, whether a member declared a blocker.
-    """
+    """Read the current state and ask the model what deserves attention."""
 
     def __init__(self, repository: Repository, llm: LLMClient, settings: Settings):
         self.repo = repository
@@ -106,7 +96,6 @@ class Reconciler:
         if not facts["tasks"]:
             return []
 
-        # Declared blockers are facts, not inferences: a member said it out loud.
         observations = self._declared_blockers(facts) + self._survey(project, facts)
         written = [self._write(project_id, facts, item) for item in observations]
         self._close_unmentioned(project_id, facts, written)
@@ -170,10 +159,7 @@ class Reconciler:
                     "last_artifact": artifact["filename"] if artifact else None,
                     "checker_state": evidence["state"] if evidence else "missing",
                     "checker_summary": evidence["summary"] if evidence else "",
-                    "checker_recommendation": (
-                        evidence.get("recommendation") if evidence else ""
-                    ),
-                    "member_note": blockers.get(task["id"], ""),
+                    "member_note": blockers.get(task["id"], "") if task["status"] == "blocked" else "",
                     "criteria": task.get("acceptance_criteria", []),
                 }
             )
@@ -388,12 +374,6 @@ class Reconciler:
         facts: dict[str, Any],
         written: list[dict[str, Any]],
     ) -> None:
-        """Close risks the survey no longer raises, plus the ones solved by facts.
-
-        The model reads the whole picture on every pass. If it no longer mentions
-        something, that thing is no longer a problem; if a task got accepted or a
-        blocker was cleared, that is a fact and closes the risk regardless.
-        """
         alive = {risk["id"] for risk in written}
         still_blocked = {
             task["id"] for task in facts["tasks"] if task["status"] == TaskStatus.BLOCKED.value

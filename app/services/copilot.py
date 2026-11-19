@@ -74,7 +74,6 @@ class CopilotService:
                     "acceptance_criteria": task["acceptance_criteria"],
                     "latest_evidence": {
                         "state": task["latest_evidence"]["state"],
-                        "recommendation": task["latest_evidence"].get("recommendation", ""),
                         "summary": task["latest_evidence"]["summary"],
                     }
                     if task["latest_evidence"]
@@ -82,6 +81,18 @@ class CopilotService:
                     "upstream": task["upstream"],
                 }
                 for task in data["tasks"]
+            ],
+            "project_tasks": [
+                {
+                    "key": task["manifest_key"],
+                    "title": task["title"],
+                    "owner": task["owner_name"],
+                    "status": task["status"],
+                    "latest_artifact": task["latest_artifact"]["filename"]
+                    if task["latest_artifact"]
+                    else None,
+                }
+                for task in data.get("project_tasks", [])
             ],
             "notices": [item["message"] for item in data["interventions"][:3]],
         }
@@ -91,10 +102,10 @@ class CopilotService:
         reply = self.llm.text(
             system=COPILOT_SYSTEM,
             user=(
-                "以下是该成员被允许看到的全部上下文，不得索取或猜测其他人的私有信息：\n"
+                "以下是该成员可见的项目上下文：\n"
                 f"{json.dumps(compact, ensure_ascii=False)}\n\n"
                 f"成员的问题：{message}\n"
-                "请用 2-4 句话回答，只给最小下一步，不给压力，不评价个人。"
+                "请用 2-4 句话回答，只给最小下一步，不给压力。"
             ),
         )
         return {
@@ -127,18 +138,12 @@ class CopilotService:
             return "当前没有分配给你的任务。如果这与预期不符，请让 Leader 检查分工。"
         task = data["tasks"][0]
         evidence = task.get("latest_evidence")
-        if evidence and (
-            evidence["state"] == "revise_requested"
-            or (
-                evidence["state"] == "reviewed"
-                and evidence.get("recommendation") == "revise"
-            )
-        ):
+        if evidence and evidence["state"] == "revise_requested":
             return (
                 f"你最需要处理的是「{task['title']}」的审读反馈：{evidence['summary']} "
                 "先补一个可验证的最小版本即可，不需要一次做完。"
             )
         return (
             f"你的当前任务是「{task['title']}」，截止 {task['due_at'] or '未设置'}。"
-            "建议先上传一个最小可检查产物（草稿、样例或接口 JSON），我可以先帮你做格式与验收项检查。"
+            "建议先上传一个最小可检查产物（任意文件或文本草稿），系统会更新审读意见。"
         )

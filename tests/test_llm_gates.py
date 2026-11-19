@@ -11,16 +11,12 @@ def test_checker_reports_but_never_accepts(stubbed):
     task = _task(dashboard, "T2")
     evidence = task["latest_evidence"]
 
-    # The model read the artifact and wrote something to stand on.
     assert evidence["state"] == "reviewed"
-    assert evidence["recommendation"] == "revise"
     assert "uid" in evidence["report"]
     assert evidence["model"] == "stub-model"
 
     unmet = [item for item in evidence["reviews"] if item["verdict"] == "not_met"]
     assert unmet and unmet[0]["quote"]
-
-    # But it did not decide anything.
     assert task["status"] != "accepted"
 
 
@@ -44,7 +40,7 @@ def test_only_a_person_can_accept(stubbed):
 def test_cannot_accept_without_evidence(stubbed):
     project_id = stubbed.get("/api/bootstrap").json()["demo_project_id"]
     dashboard = stubbed.get(f"/api/projects/{project_id}/dashboard").json()
-    task = _task(dashboard, "T4")  # T4 has no artifact or evidence yet
+    task = _task(dashboard, "T4")
     assert task["latest_evidence"] is None
 
     response = stubbed.post(
@@ -80,7 +76,6 @@ def test_without_a_model_nothing_is_declared_passed(client):
     assert evidence["state"] in {"received", "accepted"}
     if evidence["state"] == "received":
         assert "模型" in evidence["report"]
-        assert evidence["recommendation"] == "need_more_info"
         assert task["status"] != "accepted"
 
 
@@ -89,13 +84,13 @@ def test_survey_risk_is_raised_then_closed_when_it_stops_applying(stubbed):
     first = stubbed.post(f"/api/projects/{project_id}/agent/run").json()["dashboard"]
     kinds = {risk["kind"] for risk in first["risks"]}
     assert "contract_mismatch" in kinds
-    assert "blocked" in kinds  # declared by a member, not inferred
+    assert "blocked" in kinds
 
     stubbed.stub.survey = {"risks": []}
     second = stubbed.post(f"/api/projects/{project_id}/agent/run").json()["dashboard"]
     still_open = {risk["kind"] for risk in second["risks"]}
     assert "contract_mismatch" not in still_open
-    assert "blocked" in still_open  # the member has not said it is unblocked
+    assert "blocked" in still_open
 
 
 def test_the_model_can_decide_not_to_bother_the_leader(stubbed):

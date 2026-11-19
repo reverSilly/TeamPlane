@@ -32,7 +32,7 @@
     "evidence": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["state", "summary", "report", "recommendation", "reviews"],
+      "required": ["state", "summary", "report", "reviews"],
       "properties": {
         "state": {
           "type": "string",
@@ -40,10 +40,6 @@
         },
         "summary": { "type": "string" },
         "report": { "type": "string" },
-        "recommendation": {
-          "type": "string",
-          "enum": ["accept", "revise", "need_more_info"]
-        },
         "model": { "type": "string" },
         "rubric_version": { "type": "string" },
         "reviews": {
@@ -60,7 +56,7 @@
       "required": ["criterion", "verdict"],
       "properties": {
         "criterion": { "type": "string" },
-        "verdict": { "type": "string", "enum": ["met", "partial", "not_met", "unclear", "not_applicable"] },
+        "verdict": { "type": "string", "enum": ["met", "partial", "not_met", "unclear"] },
         "quote": { "type": "string" },
         "comment": { "type": "string" }
       }

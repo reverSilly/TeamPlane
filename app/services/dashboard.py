@@ -4,7 +4,6 @@ from collections import defaultdict
 from typing import Any
 
 from app.config import Settings
-from app.services.handoffs import Handoffs, targets, check_fields
 from app.phases import current_phase
 from app.repository import Repository
 
@@ -14,10 +13,10 @@ class DashboardService:
         self.repo = repository
         self.settings = settings
 
-    def phase(self, project) -> dict[str, Any] | None:
+    def phase(self) -> dict[str, Any] | None:
         if not self.settings:
             return None
-        phase = current_phase(self.settings, project)
+        phase = current_phase(self.settings)
         return {
             "key": phase.key,
             "label": phase.label,
@@ -73,8 +72,7 @@ class DashboardService:
         replans = self.repo.list_replans(project_id)
         return {
             "project": project,
-            "phase": self.phase(project),
-            "handoffs": Handoffs(self.repo).entries(project, tasks),
+            "phase": self.phase(),
             "counts": self.repo.project_counts(project_id),
             "tasks": self._sort_tasks(task_cards),
             "members": member_cards,
@@ -96,6 +94,7 @@ class DashboardService:
         if member["project_id"] != project_id:
             raise PermissionError("member does not belong to this project")
         all_tasks = self.repo.list_tasks(project_id)
+        members = {item["id"]: item for item in self.repo.list_members(project_id)}
         tasks = [task for task in all_tasks if task.get("owner_id") == member_id]
         task_ids = {task["id"] for task in tasks}
         by_key = {task["manifest_key"]: task for task in all_tasks}
@@ -126,10 +125,25 @@ class DashboardService:
                     "latest_artifact": self.repo.latest_artifact(task["id"]),
                     "latest_evidence": self.repo.latest_evidence(task["id"]),
                     "upstream": upstream,
-                    "can_share": bool(targets(project, task)),
-                    "field_check": self._field_check(project, task),
                 }
             )
+
+        # Teammates can see the entire project's tasks, statuses, artifacts, and risks.
+        project_tasks = [
+            {
+                "id": task["id"],
+                "manifest_key": task["manifest_key"],
+                "title": task["title"],
+                "status": task["status"],
+                "owner_id": task.get("owner_id"),
+                "owner_name": members.get(task.get("owner_id") or "", {}).get("name"),
+                "due_at": task.get("due_at"),
+                "dependencies": task.get("dependencies", []),
+                "latest_artifact": self.repo.latest_artifact(task["id"]),
+                "latest_evidence": self.repo.latest_evidence(task["id"]),
+            }
+            for task in self._sort_tasks(all_tasks)
+        ]
 
         interventions = [
             item
@@ -149,10 +163,9 @@ class DashboardService:
                 "course": project["course"],
                 "deadline": project["deadline"],
                 "status": project["status"],
+                "brief": project["brief"],
             },
-            "phase": self.phase(project),
-            "handoffs": [h for h in Handoffs(self.repo).entries(project, all_tasks)
-                         if h["source_id"] in task_ids or h["target_id"] in task_ids],
+            "phase": self.phase(),
             "member": {
                 "id": member["id"],
                 "name": member["name"],
@@ -160,32 +173,26 @@ class DashboardService:
                 "available_hours": member["available_hours"],
             },
             "tasks": cards,
+            "project_tasks": project_tasks,
+            "project_risks": self.repo.list_risks(project_id, status="open"),
             "interventions": interventions,
             "events": events,
             "transparency": {
                 "leader_sees": [
                     "任务状态",
-                    "产物审计结论",
+                    "产物审读结论",
                     "已影响依赖关系的风险摘要",
                     "系统已提供的支持",
                 ],
                 "leader_does_not_see": [
                     "与任务无关的私聊内容",
                     "基于在线时长或提交次数的个人排名",
-                    "由模型推断的态度或人格评价",
                 ],
             },
         }
 
-    def _field_check(self, project, task):
-        artifact = self.repo.latest_artifact(task["id"])
-        if artifact and artifact["filename"].lower().endswith(".json"):
-            return check_fields(project, task, artifact)
-        return ""
-
     @staticmethod
     def _sort_tasks(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        # Stable topological-ish display order for the DAG UI.
         by_key = {task["manifest_key"]: task for task in tasks}
         ordered: list[dict[str, Any]] = []
         seen: set[str] = set()

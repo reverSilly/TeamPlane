@@ -41,7 +41,7 @@ def test_workflow_is_idempotent_on_second_run(stubbed):
     assert len(second["interventions"]) == len(first["interventions"])
 
 
-def test_member_workspace_is_scoped_and_transparent(client):
+def test_member_workspace_sees_full_project_and_allows_arbitrary_upload(client):
     boot = client.get("/api/bootstrap").json()
     project_id = boot["demo_project_id"]
     member = next(item for item in boot["members"] if item["name"] == "陈可")
@@ -52,12 +52,18 @@ def test_member_workspace_is_scoped_and_transparent(client):
     workspace = response.json()
     assert all(task["owner_id"] == member["id"] for task in workspace["tasks"])
     assert {task["title"] for task in workspace["tasks"]} == {"交互图表与验证"}
+    # Member can see the entire project's tasks across all stages.
+    assert len(workspace["project_tasks"]) == 4
 
-    transparency = workspace["transparency"]
-    assert any("产物" in item for item in transparency["leader_sees"])
-    assert any("排名" in item for item in transparency["leader_does_not_see"])
-    assert workspace["interventions"]
-    assert all(item["disclosure"]["member_visible"] for item in workspace["interventions"])
+    # Arbitrary binary file upload works without requiring UTF-8 text.
+    target_task = workspace["tasks"][0]
+    upload = client.post(
+        f"/api/tasks/{target_task['id']}/artifacts/upload",
+        data={"member_id": member["id"], "kind": "document"},
+        files={"file": ("chart_preview.png", b"\x89PNG\r\n\x1a\n\x00\x00", "image/png")},
+    )
+    assert upload.status_code == 200, upload.text
+    assert upload.json()["artifact"]["filename"] == "chart_preview.png"
 
     messages = client.get(
         f"/api/projects/{project_id}/members/{member['id']}/messages"
@@ -129,7 +135,6 @@ def test_full_blank_project_lifecycle(blank_client):
         item for item in run.json()["dashboard"]["tasks"] if item["manifest_key"] == "T1"
     )
     assert task["latest_evidence"]["state"] == "received"
-    assert task["latest_evidence"]["recommendation"] == "need_more_info"
     assert task["status"] != "accepted"
 
     accepted = blank_client.post(

@@ -26,12 +26,7 @@ class TaskStatus(StrEnum):
 
 
 class EvidenceState(StrEnum):
-    """Where a piece of evidence stands, expressed as a human decision state.
-
-    There is no ``passed`` or ``failed`` here on purpose. A model can read an
-    artifact and write a report, but it cannot decide that work is accepted.
-    Acceptance is a human act recorded in this enum.
-    """
+    """Where a piece of evidence stands, expressed as a human decision state."""
 
     MISSING = "missing"
     RECEIVED = "received"  # artifact arrived, no reading yet
@@ -75,15 +70,10 @@ class CriterionVerdict(StrEnum):
     PARTIAL = "partial"
     NOT_MET = "not_met"
     UNCLEAR = "unclear"
-    NOT_APPLICABLE = "not_applicable"
 
 
 class CriterionReview(BaseModel):
-    """One criterion, read against the artifact, with a quote to stand on.
-
-    ``quote`` is what makes the review challengeable: without it the model's
-    opinion is unverifiable, and the member has no way to argue back.
-    """
+    """One criterion, read against the artifact, with a quote to stand on."""
 
     criterion: str
     verdict: CriterionVerdict
@@ -198,14 +188,13 @@ def _has_cycle(graph: dict[str, list[str]]) -> bool:
 
 
 class EvidenceResult(BaseModel):
-    """What the checker produced: a report and a recommendation, not a verdict."""
+    """What the checker produced: a natural-language report, not a verdict."""
 
     artifact_id: str
     task_id: str
     state: EvidenceState
     summary: str
     report: str = ""
-    recommendation: str = "need_more_info"  # accept | revise | need_more_info
     reviews: list[CriterionReview] = Field(default_factory=list)
     model: str = ""
     rubric_version: str = "0.2"
