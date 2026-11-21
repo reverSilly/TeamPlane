@@ -86,6 +86,7 @@
         "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$" },
         "title": { "type": "string", "minLength": 1 },
         "description": { "type": "string" },
+        "release_policy": { "type": "string", "enum": ["leader_gate", "auto_pass"], "default": "leader_gate" },
         "depends_on": {
           "type": "array",
           "items": { "type": "string" },

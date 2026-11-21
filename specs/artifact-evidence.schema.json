@@ -47,6 +47,7 @@
           ]
         },
         "summary": { "type": "string" },
+        "recommendation": { "type": "string" },
         "report": { "type": "string" },
         "model": { "type": "string" },
         "rubric_version": { "type": "string" },
@@ -64,6 +65,7 @@
       "required": ["criterion"],
       "properties": {
         "criterion": { "type": "string" },
+        "verdict": { "enum": ["met", "partial", "not_met", "unclear", "not_applicable"] },
         "quote": { "type": "string" },
         "comment": { "type": "string" }
       }
