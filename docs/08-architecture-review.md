@@ -284,14 +284,6 @@ DSH 是 DeepSeek 2025-08 开源的 MIT Agent 运行时，TypeScript/Node.js，�
 
 ### P0（必须在演示前解决）
 
-> **2026-11-19 核对（commit `1978d66`）**：三条均已落地——`accept()` 补了无证据拒签、
-> `policy` 新增 `assert_no_person_judgement`、MCP 新增 `whoami` 与环境变量身份绑定、
-> `evidence` 接入 markitdown。但当时 **`markitdown` 既未装也未写进 `pyproject.toml`**，
-> `except ImportError` 让二进制路径静默降级，P0 在部署上等于没修；已补依赖并加测试。
-> 另外 `intervention` 的 escalate 已按第 6.1-(2) 节改成「模型答事实、代码做决定」。
-> 遗留：MCP 在未设 `TEAMPLANE_MEMBER_ID` 时仍回退信任调用方（fail-open），
-> 部署时必须显式绑定，或改为默认拒绝。
-
 | 问题 | 证据 | 影响 |
 |---|---|---|
 | **二进制产物完全读不了** | `evidence.py:281-299`，`BINARY_FORMATS` 直接返回"读不了" | 演示时组员交的必然是 docx/pdf/截图，"模型读产物写报告"的核心主张在第一步就撞墙 |

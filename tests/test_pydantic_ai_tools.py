@@ -1,12 +1,19 @@
+"""The audit agent must act through tools, and act atomically.
+
+These tests fake a model that can really call tools, because that is the one
+behaviour a JSON stub cannot prove: the agent may notify a member, report to the
+leader and move a node, but none of those calls may survive a run that did not
+finish cleanly.
+"""
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from app.agents.llm import LLMClient
 from app.config import Settings
 from app.main import create_app
+from app.services.llm_runtime import LLMCallOutcome
 
 
 def _output_tool_name(info: AgentInfo) -> str:
@@ -14,24 +21,28 @@ def _output_tool_name(info: AgentInfo) -> str:
     return output_tools[0].name if output_tools else "final_result"
 
 
-def _attach_function_model(app, fn) -> None:
-    ctx = app.state.ctx
-    llm = LLMClient(ctx.settings, model_override=FunctionModel(fn))
-    ctx.llm = llm
-    ctx.evidence.llm = llm
-    ctx.reconciler.llm = llm
-    ctx.compiler_module.llm = llm
-    ctx.copilot.llm = llm
+def _use_function_model(app, fn) -> None:
+    """Every service shares one LLMClient, so one swap wires the whole app."""
+    app.state.ctx.llm.use_model(FunctionModel(fn))
 
 
-def test_evidence_checker_native_pydantic_ai_tools_commit_atomically(tmp_path):
+def _demo(tmp_path, name):
     settings = Settings(
-        db_path=tmp_path / "pai_audit.db",
+        db_path=tmp_path / f"{name}.db",
         artifact_dir=tmp_path / "artifacts",
         demo_seed=True,
         llm_api_key=None,
     )
-    app = create_app(settings)
+    return create_app(settings)
+
+
+def _t2(client, project_id):
+    tasks = client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
+    return next(item for item in tasks if item["manifest_key"] == "T2")
+
+
+def test_audit_agent_tools_are_dispatched_only_after_a_clean_run(tmp_path):
+    app = _demo(tmp_path, "pai_audit")
 
     def audit_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if len(messages) == 1:
@@ -43,7 +54,10 @@ def test_evidence_checker_native_pydantic_ai_tools_commit_atomically(tmp_path):
                     ),
                     ToolCallPart(
                         tool_name="report_to_leader",
-                        args={"message": "T2 字段名需对齐 C1 契约，已通知成员修订。", "needs_intervention": False},
+                        args={
+                            "message": "T2 字段名需对齐 C1 契约，已通知成员修订。",
+                            "needs_intervention": True,
+                        },
                     ),
                     ToolCallPart(
                         tool_name="update_task_node_state",
@@ -57,10 +71,12 @@ def test_evidence_checker_native_pydantic_ai_tools_commit_atomically(tmp_path):
                     tool_name=_output_tool_name(info),
                     args={
                         "report": "### 审计结果\n\n已核对指标说明，需将 uid 对齐为 user_id。",
+                        "recommendation": "revise",
                         "reviews": [
                             {
                                 "criterion": "字段符合 C1 契约",
-                                "quote": '"uid": "u_001"',
+                                "verdict": "not_met",
+                                "quote": '"uid": "u-001"',
                                 "comment": "需改名为 user_id",
                             }
                         ],
@@ -69,41 +85,39 @@ def test_evidence_checker_native_pydantic_ai_tools_commit_atomically(tmp_path):
             ]
         )
 
-    _attach_function_model(app, audit_model)
     with TestClient(app) as client:
-        boot = client.get("/api/bootstrap").json()
-        project_id = boot["demo_project_id"]
-        tasks = client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
-        t2 = next(t for t in tasks if t["manifest_key"] == "T2")
-
-        res = client.post(
-            f"/api/tasks/{t2['id']}/artifacts",
+        _use_function_model(app, audit_model)
+        project_id = client.get("/api/bootstrap").json()["demo_project_id"]
+        task = _t2(client, project_id)
+        submitted = client.post(
+            f"/api/tasks/{task['id']}/artifacts",
             json={
-                "member_id": t2["owner_id"],
+                "member_id": task["owner_id"],
                 "filename": "metrics_v2.json",
                 "kind": "data",
-                "content": '{"uid": "u_001", "distance": 3.2}',
+                "content": '{"uid": "u-001", "distance": 3.2}',
             },
         )
-        assert res.status_code == 200, res.text
+        assert submitted.status_code == 200, submitted.text
 
-        t2_after = client.get(f"/api/tasks/{t2['id']}").json()["task"]
-        assert t2_after["status"] == "needs_revision"
-        assert t2_after["projection_stale"] == 0
+        result = client.post(f"/api/tasks/{task['id']}/audit").json()
+        after = client.get(f"/api/tasks/{task['id']}").json()["task"]
+        assert after["status"] == "needs_revision"
+        assert result["audits"][0]["state"] == "revise_requested"
+        assert result["audits"][0]["actions_taken"]
+        assert {item["tool"] for item in result["audits"][0]["actions_taken"]} == {
+            "notify_member",
+            "report_to_leader",
+            "update_task_node_state",
+        }
 
-        events = client.get(f"/api/projects/{project_id}/events", params={"limit": 30}).json()
-        types = {e["type"] for e in events}
-        assert {"audit.member_notified", "audit.leader_reported", "audit.projected"}.issubset(types)
+        events = client.get(f"/api/projects/{project_id}/events", params={"limit": 40}).json()
+        kinds = {event["type"] for event in events}
+        assert {"audit.member_notified", "audit.leader_reported", "dag.node_state_updated"}.issubset(kinds)
 
 
-def test_evidence_checker_mid_loop_failure_discards_staged_tools(tmp_path):
-    settings = Settings(
-        db_path=tmp_path / "pai_fail.db",
-        artifact_dir=tmp_path / "artifacts",
-        demo_seed=True,
-        llm_api_key=None,
-    )
-    app = create_app(settings)
+def test_mid_loop_failure_discards_staged_tool_calls(tmp_path):
+    app = _demo(tmp_path, "pai_fail")
 
     def flaky_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if len(messages) == 1:
@@ -117,119 +131,77 @@ def test_evidence_checker_mid_loop_failure_discards_staged_tools(tmp_path):
             )
         raise RuntimeError("simulated unstable endpoint disconnect on turn 2")
 
-    _attach_function_model(app, flaky_model)
     with TestClient(app) as client:
-        boot = client.get("/api/bootstrap").json()
-        project_id = boot["demo_project_id"]
-        tasks = client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
-        t2 = next(t for t in tasks if t["manifest_key"] == "T2")
-
-        res = client.post(
-            f"/api/tasks/{t2['id']}/artifacts",
+        _use_function_model(app, flaky_model)
+        project_id = client.get("/api/bootstrap").json()["demo_project_id"]
+        task = _t2(client, project_id)
+        submitted = client.post(
+            f"/api/tasks/{task['id']}/artifacts",
             json={
-                "member_id": t2["owner_id"],
+                "member_id": task["owner_id"],
                 "filename": "flaky.md",
                 "kind": "document",
                 "content": "partial draft",
             },
         )
-        assert res.status_code == 200, res.text
+        assert submitted.status_code == 200, submitted.text
 
-        t2_after = client.get(f"/api/tasks/{t2['id']}").json()
-        assert t2_after["task"]["projection_stale"] == 1
-        assert t2_after["latest_evidence"]["state"] == "manual_review_required"
+        client.post(f"/api/tasks/{task['id']}/audit")
+        detail = client.get(f"/api/tasks/{task['id']}").json()
+        assert detail["latest_evidence"]["state"] == "manual_review_required"
+        assert detail["task"]["status"] == "evidence_received"
 
-        events = client.get(f"/api/projects/{project_id}/events", params={"limit": 30}).json()
-        assert any(e["type"] == "audit.failed" for e in events)
+        events = client.get(f"/api/projects/{project_id}/events", params={"limit": 40}).json()
+        failed = [event for event in events if event["type"] == "audit.failed"]
+        assert failed, "a failed run must be recorded"
+        assert failed[0]["payload"]["discarded_staged_calls"] == 1
         assert not any(
-            e["type"] == "audit.member_notified"
-            and "不应在失败时落库" in str(e.get("payload", {}))
-            for e in events
-        )
+            event["type"] == "audit.member_notified" for event in events
+        ), "staged calls must not leak into the board"
 
 
-def test_compiler_native_pydantic_ai_readonly_tools_inspect_docs_and_profiles(tmp_path):
-    settings = Settings(
-        db_path=tmp_path / "pai_compiler.db",
-        artifact_dir=tmp_path / "artifacts",
-        demo_seed=True,
-        llm_api_key=None,
-    )
-    app = create_app(settings)
+def test_prompted_json_path_dispatches_the_same_actions(tmp_path):
+    """Endpoints without native tool support must reach the same end state."""
+    app = _demo(tmp_path, "pai_prompted")
 
     with TestClient(app) as client:
-        boot = client.get("/api/bootstrap").json()
-        project_id = boot["demo_project_id"]
-        members = [m for m in boot["members"] if m["role"] != "observer"]
-        tasks = client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
-        t2 = next(t for t in tasks if t["manifest_key"] == "T2")
-        target_member = next(m for m in members if m["id"] != t2["owner_id"])
+        llm = app.state.ctx.llm
+        llm.force_prompted_mode()
+        llm.use_model(object())  # prompted mode never reaches the model object
+        payload = {
+            "report": "### 审计结果\n\n字段需对齐。",
+            "recommendation": "revise",
+            "reviews": [
+                {
+                    "criterion": "字段符合 C1 契约",
+                    "verdict": "not_met",
+                    "quote": '"uid": "u-001"',
+                    "comment": "需改名为 user_id",
+                }
+            ],
+            "tool_calls": [
+                {"tool": "notify_member", "message": "请把 uid 改成 user_id"},
+                {
+                    "tool": "report_to_leader",
+                    "message": "接口字段影响下游",
+                    "needs_intervention": True,
+                },
+                {"tool": "update_task_node_state", "new_status": "needs_revision"},
+            ],
+        }
+        llm.json_result = lambda **kwargs: LLMCallOutcome(ok=True, value=payload)
 
-        # Seed profile for target_member
+        project_id = client.get("/api/bootstrap").json()["demo_project_id"]
+        task = _t2(client, project_id)
         client.post(
-            f"/api/projects/{project_id}/profiles/{target_member['id']}/ingest",
+            f"/api/tasks/{task['id']}/artifacts",
             json={
-                "provider": "survey",
-                "payload": {"skills": ["Python", "ETL"], "available_hours_per_week": 14},
+                "member_id": task["owner_id"],
+                "filename": "metrics.json",
+                "kind": "data",
+                "content": '{"uid": "u-001"}',
             },
         )
-
-        # Create compiler session & upload rubric doc
-        session_id = client.post(
-            f"/api/projects/{project_id}/compiler/sessions",
-            json={"mode": "partial_edit"},
-        ).json()["session"]["id"]
-        doc_id = client.post(
-            f"/api/projects/{project_id}/compiler/sessions/{session_id}/sources",
-            data={"channel": "upload"},
-            files={"file": ("plan.md", b"Require ETL benchmark for T2.", "text/markdown")},
-        ).json()["source"]["id"]
-
-        seen_tools: list[str] = []
-
-        def compiler_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            if len(messages) == 1:
-                seen_tools.extend(["list_source_docs", "inspect_source_doc", "get_member_profiles", "get_current_manifest"])
-                return ModelResponse(
-                    parts=[
-                        ToolCallPart(tool_name="list_source_docs", args={}),
-                        ToolCallPart(tool_name="inspect_source_doc", args={"doc_id": doc_id}),
-                        ToolCallPart(tool_name="get_member_profiles", args={}),
-                        ToolCallPart(tool_name="get_current_manifest", args={}),
-                    ]
-                )
-            return ModelResponse(
-                parts=[
-                    ToolCallPart(
-                        tool_name=_output_tool_name(info),
-                        args={
-                            "summary": "根据资料与成员画像，将 T2 改派并补充 ETL 基准要求。",
-                            "operations": [
-                                {
-                                    "op": "reassign_task",
-                                    "task_key": "T2",
-                                    "owner_id": target_member["id"],
-                                    "reason": "画像显示擅长 Python 与 ETL",
-                                },
-                                {
-                                    "op": "update_task",
-                                    "task_key": "T2",
-                                    "acceptance_checks": ["字段符合 C1 契约", "附带 ETL 基准测试"],
-                                },
-                            ],
-                        },
-                    )
-                ]
-            )
-
-        _attach_function_model(app, compiler_model)
-
-        it = client.post(
-            f"/api/projects/{project_id}/compiler/sessions/{session_id}/iterate",
-            json={"instruction": "结合上传的 plan.md 和成员画像重新评估 T2 的分工和验收标准"},
-        )
-        assert it.status_code == 200, it.text
-        sess = it.json()["session"]
-        assert sess["owner_overrides"]["T2"] == target_member["id"]
-        assert len(sess["turns"]) == 1
-        assert len(seen_tools) == 4
+        result = client.post(f"/api/tasks/{task['id']}/audit").json()
+        assert client.get(f"/api/tasks/{task['id']}").json()["task"]["status"] == "needs_revision"
+        assert len(result["audits"][0]["actions_taken"]) == 3

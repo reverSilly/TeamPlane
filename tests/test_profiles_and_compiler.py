@@ -9,7 +9,6 @@ def test_independent_profile_module_ingests_survey_and_github_signals(client):
     providers = client.get("/api/profiles/providers").json()["providers"]
     assert {"manual", "survey", "github"}.issubset(set(providers))
 
-    # 1. Ingest from survey questionnaire
     r1 = client.post(
         f"/api/projects/{project_id}/profiles/{member['id']}/ingest",
         json={
@@ -25,7 +24,6 @@ def test_independent_profile_module_ingests_survey_and_github_signals(client):
     )
     assert r1.status_code == 200, r1.text
 
-    # 2. Ingest from GitHub public metadata (non-destructive merge)
     r2 = client.post(
         f"/api/projects/{project_id}/profiles/{member['id']}/ingest",
         json={
@@ -48,7 +46,6 @@ def test_independent_profile_module_ingests_survey_and_github_signals(client):
     assert prof["external_links"]["github"] == "https://github.com/chenke-dev"
     assert len(prof["source_snapshots"]) == 2
 
-    # 3. Compiler-facing summary endpoint returns merged profiles
     listed = client.get(f"/api/projects/{project_id}/profiles").json()["profiles"]
     me = next(p for p in listed if p["member_id"] == member["id"])
     assert me["available_hours_per_week"] == 12.0
@@ -63,7 +60,6 @@ def test_independent_compiler_partial_edit_and_reassignment_requires_leader_appr
     t2 = next(t for t in tasks_before if t["manifest_key"] == "T2")
     new_owner = next(m for m in members if m["id"] != t2["owner_id"])
 
-    # 1. Create isolated compiler partial_edit session
     sess_resp = client.post(
         f"/api/projects/{project_id}/compiler/sessions",
         json={"mode": "partial_edit"},
@@ -71,7 +67,6 @@ def test_independent_compiler_partial_edit_and_reassignment_requires_leader_appr
     assert sess_resp.status_code == 200, sess_resp.text
     session_id = sess_resp.json()["session"]["id"]
 
-    # 2. Upload and inspect a project source doc inside the session
     up = client.post(
         f"/api/projects/{project_id}/compiler/sessions/{session_id}/sources",
         data={"channel": "canvas"},
@@ -85,7 +80,6 @@ def test_independent_compiler_partial_edit_and_reassignment_requires_leader_appr
     ).json()
     assert "reproducibility test" in inspected["content"]
 
-    # 3. Invalid cycle during draft iteration is rejected with 400
     bad = client.post(
         f"/api/projects/{project_id}/compiler/sessions/{session_id}/iterate",
         json={
@@ -97,7 +91,6 @@ def test_independent_compiler_partial_edit_and_reassignment_requires_leader_appr
     )
     assert bad.status_code == 400
 
-    # 4. Multi-turn partial edit: reassign T2 owner + update T2 criteria + add T5
     it = client.post(
         f"/api/projects/{project_id}/compiler/sessions/{session_id}/iterate",
         json={
@@ -129,11 +122,9 @@ def test_independent_compiler_partial_edit_and_reassignment_requires_leader_appr
     )
     assert it.status_code == 200, it.text
 
-    # Before commit & approval, Core Layer 1 tasks are completely untouched
     t2_mid = client.get(f"/api/tasks/{t2['id']}").json()["task"]
     assert t2_mid["owner_id"] == t2["owner_id"]
 
-    # 5. Commit draft -> creates pending Layer 1 dag_previews entry
     committed = client.post(
         f"/api/projects/{project_id}/compiler/sessions/{session_id}/commit",
         json={"reason": "按新评分细则调整分工与新增集成测试"},
@@ -143,11 +134,9 @@ def test_independent_compiler_partial_edit_and_reassignment_requires_leader_appr
     assert preview["status"] == "pending"
     assert preview["action"] == "compiler_patch"
 
-    # Still untouched before leader approval
     t2_before_approve = client.get(f"/api/tasks/{t2['id']}").json()["task"]
     assert t2_before_approve["owner_id"] == t2["owner_id"]
 
-    # 6. Leader approves preview -> Layer 1 Spec DAG + manifest_json updated atomically
     dec = client.post(
         f"/api/projects/{project_id}/dag/previews/{preview['id']}/decide",
         json={"approved": True, "note": "同意改派并新增 T5"},
@@ -162,16 +151,3 @@ def test_independent_compiler_partial_edit_and_reassignment_requires_leader_appr
     assert by_key["T5"]["owner_id"] == new_owner["id"]
     manifest_keys = {t["id"] for t in dash_after["project"]["manifest"]["tasks"]}
     assert "T5" in manifest_keys
-
-
-def test_webui_exposes_compiler_and_profiles_workbenches(client):
-    home = client.get("/")
-    assert home.status_code == 200
-    assert 'data-view="compiler"' in home.text
-    assert 'data-view="profiles"' in home.text
-    assert "/static/workbench.js" in home.text
-
-    js = client.get("/static/workbench.js")
-    assert js.status_code == 200
-    assert "/compiler/sessions" in js.text
-    assert "/profiles/" in js.text

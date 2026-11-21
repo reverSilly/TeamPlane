@@ -141,7 +141,9 @@ manifest.compiled
 manifest.approved
 assignment.proposed / approved
 artifact.received
-evidence.audited
+evidence.reported
+audit.projected / audit.failed
+dag.hook.propagated / dag.downstream_notified
 risk.detected / resolved
 intervention.created
 replan.proposed / decided

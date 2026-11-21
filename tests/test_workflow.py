@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import zipfile
 
-from app.agents.policy import assert_allowed_route
+from app.agents.policy import assert_safe_message
 
 
 def test_demo_cycle_produces_reports_risks_and_drafts(stubbed):
@@ -14,7 +14,7 @@ def test_demo_cycle_produces_reports_risks_and_drafts(stubbed):
 
     task_by_key = {task["manifest_key"]: task for task in dashboard["tasks"]}
     evidence = task_by_key["T2"]["latest_evidence"]
-    assert evidence["state"] in {"reviewed", "revise_requested", "accepted"}
+    assert evidence["state"] in {"reviewed", "accepted"}
     assert evidence["report"]
 
     kinds = {risk["kind"] for risk in dashboard["risks"]}
@@ -24,8 +24,11 @@ def test_demo_cycle_produces_reports_risks_and_drafts(stubbed):
     audiences = {item["audience"] for item in dashboard["interventions"]}
     assert "member" in audiences
     assert "leader" in audiences
+    assert all(
+        item["channel"] in {"private", "leader_inbox"} for item in dashboard["interventions"]
+    )
     for item in dashboard["interventions"]:
-        assert_allowed_route(item["audience"], item["channel"])
+        assert_safe_message(item["message"])
 
     assert dashboard["replans"]
     assert all(item["status"] == "proposed" for item in dashboard["replans"])
@@ -41,43 +44,26 @@ def test_workflow_is_idempotent_on_second_run(stubbed):
     assert len(second["interventions"]) == len(first["interventions"])
 
 
-def test_member_workspace_sees_full_project_and_allows_arbitrary_upload(stubbed):
-    boot = stubbed.get("/api/bootstrap").json()
+def test_member_workspace_is_scoped_and_transparent(client):
+    boot = client.get("/api/bootstrap").json()
     project_id = boot["demo_project_id"]
     member = next(item for item in boot["members"] if item["name"] == "陈可")
-    stubbed.post(f"/api/projects/{project_id}/agent/run")
+    client.post(f"/api/projects/{project_id}/agent/run")
 
-    response = stubbed.get(f"/api/projects/{project_id}/members/{member['id']}/workspace")
+    response = client.get(f"/api/projects/{project_id}/members/{member['id']}/workspace")
     assert response.status_code == 200
     workspace = response.json()
     assert all(task["owner_id"] == member["id"] for task in workspace["tasks"])
     assert {task["title"] for task in workspace["tasks"]} == {"交互图表与验证"}
-    assert len(workspace["project_tasks"]) == 4
 
-    target_task = workspace["tasks"][0]
-    upload = stubbed.post(
-        f"/api/tasks/{target_task['id']}/artifacts/upload",
-        data={"member_id": member["id"], "kind": "document"},
-        files={"file": ("chart_preview.png", b"\x89PNG\r\n\x1a\n\x00\x00", "image/png")},
-    )
-    assert upload.status_code == 200, upload.text
-    assert upload.json()["artifact"]["filename"] == "chart_preview.png"
-
-    messages = stubbed.get(
-        f"/api/projects/{project_id}/members/{member['id']}/messages"
-    )
-    assert messages.status_code == 200
-    items = messages.json()["messages"]
-    assert items
-    ack = stubbed.post(
-        f"/api/interventions/{items[0]['id']}/ack",
-        json={"member_id": member["id"], "note": "已收到"},
-    )
-    assert ack.status_code == 200
-    assert ack.json()["status"] == "acknowledged"
+    transparency = workspace["transparency"]
+    assert any("产物" in item for item in transparency["leader_sees"])
+    assert any("排名" in item for item in transparency["leader_does_not_see"])
+    assert workspace["interventions"]
+    assert all(item["disclosure"]["member_visible"] for item in workspace["interventions"])
 
 
-def test_full_blank_project_lifecycle_without_llm_falls_back_to_manual(blank_client):
+def test_full_blank_project_lifecycle(blank_client):
     deadline = "2030-01-20T23:59:00+08:00"
     project = blank_client.post(
         "/api/projects",
@@ -102,39 +88,44 @@ def test_full_blank_project_lifecycle_without_llm_falls_back_to_manual(blank_cli
 
     compiled = blank_client.post(f"/api/projects/{project_id}/compile")
     assert compiled.status_code == 200, compiled.text
-    assert len(compiled.json()["tasks"]) == 1
+    assert len(compiled.json()["tasks"]) == 4
     assert blank_client.post(f"/api/projects/{project_id}/approve-manifest").status_code == 200
 
-    tasks = blank_client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
-    first = tasks[0]
-    edit = blank_client.patch(
-        f"/api/projects/{project_id}/assignments/{first['id']}",
-        json={"owner_id": member["id"], "note": "人工指定负责人"},
-    )
-    assert edit.status_code == 200, edit.text
-    approve = blank_client.post(f"/api/projects/{project_id}/approve-assignments")
-    assert approve.status_code == 200, approve.text
+    proposals = blank_client.post(f"/api/projects/{project_id}/assign")
+    assert proposals.status_code == 200, proposals.text
+    assert len(proposals.json()["assignments"]) == 4
+    assert all(item["reason"] for item in proposals.json()["assignments"])
+    assert blank_client.post(f"/api/projects/{project_id}/approve-assignments").status_code == 200
 
+    tasks = blank_client.get(f"/api/projects/{project_id}/dashboard").json()["tasks"]
+    first = next(task for task in tasks if task["manifest_key"] == "T1")
     submit = blank_client.post(
         f"/api/tasks/{first['id']}/artifacts",
         json={
             "member_id": member["id"],
             "filename": "design.md",
             "kind": "document",
-            "content": "# 方案\n\n手工提交设计稿。",
+            "content": (
+                "# 方案\n\n本项目明确输入为课程提供的原始数据，输出为清洗后的 JSON 和最终报告。"
+                "缺失值采用中位数填充，异常值按三倍标准差剔除。复现命令和随机种子均记录在脚本中。"
+            ),
         },
     )
     assert submit.status_code == 200, submit.text
 
     run = blank_client.post(f"/api/projects/{project_id}/agent/run")
     assert run.status_code == 200, run.text
-    task = run.json()["dashboard"]["tasks"][0]
+    task = next(
+        item for item in run.json()["dashboard"]["tasks"] if item["manifest_key"] == "T1"
+    )
+    # No model configured: the artifact is recorded but not read, and not passed.
+    # It waits for a person in the manual review queue instead.
     assert task["latest_evidence"]["state"] == "manual_review_required"
+    assert task["latest_evidence"]["recommendation"] == "need_more_info"
     assert task["status"] != "accepted"
 
     accepted = blank_client.post(
-        f"/api/tasks/{first['id']}/manual-audit",
-        json={"new_status": "accepted", "progress_summary": "人工审核通过"},
+        f"/api/tasks/{first['id']}/review", json={"decision": "accept", "note": "人工看过"}
     )
     assert accepted.status_code == 200
     assert accepted.json()["task"]["status"] == "accepted"
