@@ -7,14 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from app.repository import Repository
-from app.services.extractors import resolve_artifact_path
-from app.utils import iso
+from app.utils import iso, safe_filename
 
 
 class DeliveryService:
-    def __init__(self, repository: Repository, artifact_dir: Path | None = None):
+    def __init__(self, repository: Repository):
         self.repo = repository
-        self.artifact_dir = Path(artifact_dir) if artifact_dir is not None else None
 
     def build(self, project_id: str) -> tuple[bytes, str]:
         project = self.repo.require_project(project_id)
@@ -32,6 +30,7 @@ class DeliveryService:
                         "manifest_key": task["manifest_key"],
                         "state": evidence["state"],
                         "summary": evidence["summary"],
+                        "recommendation": evidence.get("recommendation", ""),
                         "report": evidence.get("report", ""),
                         "reviews": evidence.get("reviews", []),
                         "model": evidence.get("model", ""),
@@ -39,28 +38,18 @@ class DeliveryService:
                 )
 
         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr(
-                "manifest.json",
-                json.dumps(project.get("manifest"), ensure_ascii=False, indent=2),
-            )
-            archive.writestr(
-                "evidence.json",
-                json.dumps(evidence_export, ensure_ascii=False, indent=2),
-            )
+            archive.writestr("manifest.json", json.dumps(project.get("manifest"), ensure_ascii=False, indent=2))
+            archive.writestr("evidence.json", json.dumps(evidence_export, ensure_ascii=False, indent=2))
             archive.writestr("report.md", report)
             for task in tasks:
                 artifact = self.repo.latest_artifact(task["id"])
                 if not artifact or not artifact.get("content_path"):
                     continue
-                if self.artifact_dir is not None:
-                    path = resolve_artifact_path(self.artifact_dir, artifact["content_path"])
-                else:
-                    raw = Path(artifact["content_path"])
-                    path = raw if raw.is_file() else None
-                if path is not None:
+                path = Path(artifact["content_path"])
+                if path.exists():
                     archive.write(
                         path,
-                        arcname=f"artifacts/{task['manifest_key'] or task['id']}/{artifact['filename']}",
+                        arcname=f"artifacts/{task['manifest_key'] or task['id']}/{safe_filename(artifact['filename'])}",
                     )
             archive.writestr(
                 "README.txt",
@@ -124,9 +113,9 @@ class DeliveryService:
                 "",
                 "## 验收说明",
                 "",
-                "1. 所有任务必须由 Leader 基于最新证据记录进行人工验收。",
-                "2. 自动化检查覆盖存在性、占位符、重复内容和接口字段；",
-                "   语义质量检查为辅助项，不替代课程评分。",
+                "1. 任务默认由组长验收。开启自动放行的任务需逐项满足验收条件。",
+                "2. 审读以当前文件版本、验收项和原文引述为依据。",
+                "   交接记录另行反映下游对共享样例的实际读取结果。",
                 "3. 人员调整必须经过成员确认，系统不会自动替换负责人。",
             ]
         )

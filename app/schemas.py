@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -11,6 +11,15 @@ class ProjectCreate(BaseModel):
     brief: str
     course: str = ""
     deadline: datetime
+    # 组长是项目里第一个成员：组长对话的线程归属就是这个成员的 id，
+    # 空项目没有组长时提问无处落库，看起来就像「对话被清空」。
+    owner_name: str = ""
+
+
+class LeaderChange(BaseModel):
+    """把项目里的某个成员立为组长（创建者默认是组长，之后可以换人）。"""
+
+    member_id: str
 
 
 class MemberCreate(BaseModel):
@@ -33,6 +42,12 @@ class ArtifactSubmit(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class AssistanceUpdate(BaseModel):
+    member_id: str
+    action: Literal["progress", "resolve"]
+    note: str = Field(min_length=1, max_length=1000)
+
+
 class BlockerCreate(BaseModel):
     member_id: str
     summary: str
@@ -45,8 +60,20 @@ class AssignmentEdit(BaseModel):
 
 
 class CopilotMessage(BaseModel):
-    message: str
+    request_id: str | None = Field(default=None, min_length=1, max_length=100)
+    message: str = Field(min_length=1, max_length=6000)
     member_id: str | None = None
+    # Per-question overrides so the answer style is a user choice, not a
+    # deployment-wide setting: show_thinking controls the reasoning pane,
+    # deep switches to the reasoning model for the hard questions.
+    show_thinking: bool | None = None
+    deep: bool = False
+    # Tools the user pinned for this one question: skills / agents / mcp /
+    # plugins. Empty means "let the assistant decide".
+    use: dict[str, list[str]] | None = None
+    # Files the user attached to this question (chat_uploads ids). The agent
+    # reads them with read_upload and can save them into the shared space.
+    uploads: list[str] | None = None
 
 
 class ReplanDecision(BaseModel):
@@ -60,38 +87,50 @@ class BlockedByCreate(BaseModel):
 
 
 class ReviewDecision(BaseModel):
-    """Direct leader call on a task."""
+    """A person's call on a piece of work. The checker never fills this in."""
 
-    decision: str = "accept"  # accept | revise
+    expected_updated_at: str | None = None
+    decision: Literal["accept", "revise"] = "accept"  # accept | revise
     note: str = ""
 
 
-class DagPreviewRequest(BaseModel):
-    """Request to preview Layer 1 Spec DAG change (reject, force_approve, update_spec)."""
+class HandoffCheck(BaseModel):
+    member_id: str
+    outcome: Literal["passed", "failed"]
+    note: str = Field(min_length=1, max_length=1000)
+    unblock: bool = False
+    request_id: str | None = None
 
-    action: str  # reject | force_approve | update_spec
-    reason: str = ""
-    updated_description: str | None = None
-    updated_criteria: list[str] | None = None
-    updated_dependencies: list[str] | None = None
-    updated_release_policy: str | None = None  # auto_pass | leader_gate
+
+class ShareMessage(BaseModel):
+    body: str = Field(min_length=1, max_length=6000)
+    audience: Literal["project", "selected"]
+    recipients: list[str] = Field(default_factory=list, max_length=100)
+
+
+class ManualAuditAction(BaseModel):
+    reviewer_id: str | None = None
+    expected_updated_at: str | None = None
+    new_status: Literal["in_progress", "needs_revision", "accepted", "blocked", "evidence_received"] | None = None
+    progress_summary: str = Field(default="", max_length=3000)
+    notify_member_message: str = Field(default="", max_length=3000)
+    report_to_leader_message: str = Field(default="", max_length=3000)
+
+
+class DagPreviewRequest(BaseModel):
+    action: Literal["reject", "force_approve", "update_spec"]
+    reason: str = Field(min_length=1, max_length=1500)
+    updated_description: str | None = Field(default=None, max_length=5000)
+    updated_criteria: list[str] | None = Field(default=None, max_length=50)
+    updated_dependencies: list[str] | None = Field(default=None, max_length=100)
+    updated_release_policy: Literal["auto_pass", "leader_gate"] | None = None
 
 
 class DagPreviewDecision(BaseModel):
     approved: bool
-    note: str = ""
-
-
-class ManualAuditAction(BaseModel):
-    """Equal-capability actions for human reviewer in Manual Audit UI."""
-
-    reviewer_id: str | None = None
-    new_status: str | None = None  # in_progress | needs_revision | accepted | blocked
-    progress_summary: str = ""
-    notify_member_message: str = ""
-    report_to_leader_message: str = ""
+    note: str = Field(default="", max_length=1500)
 
 
 class InterventionAck(BaseModel):
     member_id: str
-    note: str = ""
+    note: str = Field(default="", max_length=1000)

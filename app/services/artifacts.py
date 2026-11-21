@@ -4,14 +4,14 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+from app.services.review import set_status, task_row
+from app.services import assistance
 from app.models import TaskStatus
 from app.repository import Repository
 from app.utils import new_id, safe_filename, sha256_text
 
 
 class ArtifactService:
-    """Append-only artifact storage with stand-alone project-relative paths."""
-
     def __init__(self, repository: Repository, artifact_dir: Path):
         self.repo = repository
         self.artifact_dir = Path(artifact_dir)
@@ -23,10 +23,10 @@ class ArtifactService:
         member_id: str,
         filename: str,
         kind: str,
-        content: str | None = None,
-        external_uri: str | None = None,
-        metadata: dict[str, Any] | None = None,
-        raw_bytes: bytes | None = None,
+        content: str | None,
+        external_uri: str | None,
+        metadata: dict[str, Any],
+        raw: bytes | None = None,
     ) -> dict[str, Any]:
         task = self.repo.require_task(task_id)
         member = self.repo.require_member(member_id)
@@ -34,29 +34,32 @@ class ArtifactService:
             raise ValueError("member and task belong to different projects")
         if task.get("owner_id") != member_id:
             raise PermissionError("members may only submit artifacts for their own tasks")
-        if content is None and raw_bytes is None and not external_uri:
-            raise ValueError("either content, file bytes, or external_uri is required")
-
+        if raw is None and not content and not external_uri:
+            raise ValueError("either content or external_uri is required")
+        recipients = metadata.get("recipients", [])
+        if not isinstance(recipients, list) or not all(isinstance(m, str) for m in recipients):
+            raise ValueError("请选择有效的共享成员")
+        for recipient in recipients:
+            if self.repo.require_member(recipient)["project_id"] != task["project_id"]:
+                raise ValueError("接收人不属于本组")
+        if "share_sample" in metadata and not isinstance(metadata["share_sample"], bool):
+            raise ValueError("请选择是否共享样例")
+        if metadata.get("share_sample"):
+            from app.services.handoffs import targets
+            if not targets(self.repo.require_project(task["project_id"]), task):
+                raise ValueError("此任务没有约定的接收任务")
+            if not content or len(content.encode("utf-8")) > 65536:
+                raise ValueError("共享样例需提供不超过 64 KiB 的文本")
         filename = safe_filename(filename)
         artifact_id = new_id("art")
         content_path: str | None = None
-        rel_path = f"{task['project_id']}/artifacts/{task_id}/{artifact_id}_{filename}"
-
-        if raw_bytes is not None:
-            target = self.artifact_dir / rel_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw_bytes)
-            content_path = rel_path
-            sha = hashlib.sha256(raw_bytes).hexdigest()
-        elif content is not None:
-            target = self.artifact_dir / rel_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-            content_path = rel_path
-            sha = sha256_text(content)
-        else:
-            sha = sha256_text(external_uri or "")
-
+        if raw is not None or content is not None:
+            directory = self.artifact_dir / task["project_id"] / task_id
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / f"{artifact_id}_{filename}"
+            target.write_bytes(raw if raw is not None else content.encode("utf-8"))
+            content_path = str(target)
+        sha = hashlib.sha256(raw).hexdigest() if raw is not None else sha256_text(content if content is not None else (external_uri or ""))
         artifact = self.repo.add_artifact(
             project_id=task["project_id"],
             task_id=task_id,
@@ -66,10 +69,8 @@ class ArtifactService:
             content_path=content_path,
             external_uri=external_uri,
             sha256=sha,
-            metadata=metadata or {},
+            metadata=metadata,
         )
-        if task["status"] != TaskStatus.ACCEPTED.value:
-            self.repo.update_task(task_id, status=TaskStatus.EVIDENCE_RECEIVED.value)
         self.repo.add_event(
             project_id=task["project_id"],
             event_type="artifact.received",
@@ -86,64 +87,21 @@ class ArtifactService:
     def request_assistance(
         self, *, task_id: str, member_id: str, summary: str, needs_help_with: str
     ) -> dict[str, Any]:
-        task = self.repo.require_task(task_id)
-        if task.get("owner_id") != member_id:
-            raise PermissionError("members may only report blockers for their own tasks")
-        self.repo.update_task(task_id, status=TaskStatus.BLOCKED.value)
-        event = self.repo.add_event(
-            project_id=task["project_id"],
-            event_type="blocker.reported",
-            actor=f"human:{member_id}",
-            payload={
-                "task_id": task_id,
-                "summary": summary,
-                "needs_help_with": needs_help_with,
-                "note": "Member-confirmed blocker; pending agent support.",
-            },
-        )
-        return event
+        return assistance.create(self.repo, task_id, member_id, summary, needs_help_with)
 
     def accept(
         self, *, task_id: str, actor: str = "human:leader", note: str = ""
     ) -> dict[str, Any]:
-        """Record that a person accepted this work."""
-        task = self.repo.require_task(task_id)
-        evidence = self.repo.latest_evidence(task_id)
-        if evidence:
-            self.repo.set_evidence_state(evidence["id"], "accepted")
-        task = self.repo.update_task(task_id, status=TaskStatus.ACCEPTED.value)
-        for risk in self.repo.list_risks(task["project_id"], status="open"):
-            if risk["task_id"] == task_id:
-                self.repo.update_risk(risk["id"], status="resolved")
-        self.repo.add_event(
-            project_id=task["project_id"],
-            event_type="task.accepted",
-            actor=actor,
-            payload={
-                "task_id": task_id,
-                "evidence_id": evidence["id"] if evidence else None,
-                "note": note,
-            },
-        )
-        return task
+        return self._decide(task_id, "accepted", actor, note)
 
-    def request_revision(
-        self, *, task_id: str, note: str = "", actor: str = "human:leader"
-    ) -> dict[str, Any]:
-        """Send work back. This is also a human call, never the model's."""
-        task = self.repo.require_task(task_id)
-        evidence = self.repo.latest_evidence(task_id)
-        if not evidence:
-            raise ValueError("no evidence has been read yet, nothing to send back")
-        self.repo.set_evidence_state(evidence["id"], "revise_requested")
-        task = self.repo.update_task(task_id, status=TaskStatus.NEEDS_REVISION.value)
-        self.repo.add_event(
-            project_id=task["project_id"],
-            event_type="task.revision_requested",
-            actor=actor,
-            payload={"task_id": task_id, "note": note},
-        )
-        return task
+    def request_revision(self, *, task_id: str, note: str = "", actor: str = "human:leader") -> dict:
+        return self._decide(task_id, "needs_revision", actor, note)
+
+    def _decide(self, task_id, status, actor, note):
+        with self.repo.database.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            set_status(conn, task_row(conn, task_id), status, actor, note)
+            return task_row(conn, task_id)
 
     def task_context(self, task_id: str) -> dict[str, Any]:
         task = self.repo.require_task(task_id)
@@ -195,6 +153,10 @@ class ArtifactService:
             "member": {"id": member["id"], "name": member["name"]} if member else None,
             "contracts": contracts,
             "upstream": upstream,
+            "upstream_context": upstream,
+            "release_policy": task["release_policy"],
+            "projection_stale": bool(task.get("projection_stale")),
+            "projected_seq": task.get("projected_seq") or 0,
             "latest_evidence": self.repo.latest_evidence(task_id),
-            "context_policy": "project-transparent: all project tasks and artifacts are visible",
+            "context_policy": "minimum-sufficient: no unrelated members' private data",
         }

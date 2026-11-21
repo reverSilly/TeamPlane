@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="TeamPlane — 面向人机混合团队的声明式协作控制平面" />
   <title>TeamPlane · 让证据说话，不监视人</title>
-  <link rel="stylesheet" href="/static/styles.css?v=0.4" />
+  <link rel="stylesheet" href="/static/styles.css?v=0.8.12" />
 </head>
 <body>
   <div class="app-shell">
-    <header class="topbar">
+    <aside class="rail" id="rail">
       <a class="brand" href="/" aria-label="TeamPlane home">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="brand-copy">
@@ -17,32 +17,83 @@
           <small>Evidence, not surveillance.</small>
         </span>
       </a>
-      <nav class="view-switch" aria-label="View switch">
-        <button class="view-tab is-active" data-view="leader">组长工作台</button>
-        <button class="view-tab" data-view="member">成员视图</button>
-        <button class="view-tab" data-view="manual">人工审核台</button>
-        <button class="view-tab" data-view="compiler">编译器 / 改派</button>
-        <button class="view-tab" data-view="profiles">成员画像</button>
+
+      <section class="rail-block">
+        <div class="rail-head">
+          <p class="eyebrow">PROJECTS</p>
+          <button class="rail-action" id="rail-new-project" type="button">+ 新建</button>
+        </div>
+        <div id="project-list" class="project-list"></div>
+        <form id="project-create-form" class="rail-form is-hidden">
+          <input id="project-create-title" placeholder="项目名称" maxlength="80" required />
+          <input id="project-create-owner" placeholder="你的名字（自动成为组长）" maxlength="40" />
+          <input id="project-create-course" placeholder="课程 / 场景（可选）" maxlength="40" />
+          <label class="rail-date"><span>截止日期</span><input id="project-create-deadline" type="date" /></label>
+          <textarea id="project-create-brief" rows="4" placeholder="要交付什么、按什么验收、谁负责哪块（Agent 会照这个拆任务）" required></textarea>
+          <div class="rail-form-actions">
+            <button type="submit" class="button dark tiny">创建项目</button>
+            <button type="button" class="button ghost tiny" id="project-create-cancel">取消</button>
+          </div>
+        </form>
+      </section>
+
+      <nav class="rail-nav" aria-label="View switch">
+        <p class="eyebrow" id="rail-nav-label">LEADER SIDE</p>
+        <div class="rail-nav-group" data-side="leader">
+          <button class="view-tab is-active" data-view="leader">组长工作台</button>
+          <button class="view-tab" data-view="community">公共空间</button>
+          <button class="view-tab" data-view="profiles">成员画像</button>
+        </div>
+        <div class="rail-nav-group is-hidden" data-side="member">
+          <button class="view-tab is-active" data-view="member">我的任务</button>
+          <button class="view-tab" data-view="community">公共空间</button>
+          <button class="rail-link rail-jump" type="button" data-dock-jump="chat">任务助手</button>
+          <button class="rail-link rail-jump" type="button" data-dock-jump="skills">技能工作台</button>
+        </div>
       </nav>
-      <div class="top-actions">
-        <a class="button ghost" id="download-link" href="#" download>下载交付包</a>
-        <button class="button primary" id="run-cycle" title="审读新提交，更新风险、沟通提醒和备选方案">
-          <span class="button-dot"></span>检查项目进展
-        </button>
+
+      <div class="rail-foot">
+        <button class="rail-link" id="rail-profile" type="button">个人画像</button>
+        <button class="rail-link" id="rail-settings" type="button">设置</button>
+        <span class="rail-version">v0.8.0 · 本地演示</span>
       </div>
-    </header>
+    </aside>
+
+    <div class="app-main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <p class="eyebrow" id="topbar-eyebrow">LEADER WORKSPACE</p>
+          <h2 id="topbar-title">组长工作台</h2>
+        </div>
+        <div class="role-switch" role="tablist" aria-label="组长端 / 成员端切换">
+          <button class="role-option is-active" type="button" role="tab" aria-selected="true" data-role="leader">
+            <span class="role-dot" aria-hidden="true"></span>组长端
+          </button>
+          <button class="role-option" type="button" role="tab" aria-selected="false" data-role="member">
+            <span class="role-dot" aria-hidden="true"></span>成员端
+          </button>
+        </div>
+        <div class="top-actions">
+          <span class="role-hint" id="role-hint">演示身份 · 一键切换</span>
+          <a class="button ghost" id="download-link" href="#" download>下载交付包</a>
+          <button class="button primary" id="run-cycle" title="审读新提交，更新风险、沟通提醒和备选方案">
+            <span class="button-dot"></span>检查项目进展
+          </button>
+          <button class="button primary" id="member-submit" type="button" hidden>提交作品</button>
+        </div>
+      </header>
 
     <main>
       <section class="project-hero">
         <div>
           <p class="eyebrow">DECLARATIVE TEAM CONTROL PLANE</p>
           <h1 id="project-title">正在加载项目…</h1>
-          <p class="hero-sub" id="project-sub">以可审计产物替代口头进度，把沟通摩擦交给系统。</p>
+          <p class="hero-sub" id="project-sub">以可审阅作品替代口头进度，把沟通摩擦交给系统。</p>
         </div>
         <div class="hero-meta">
           <div class="meta-block">
             <span>项目状态</span>
-            <strong id="project-status" class="status-pill">—</strong>
+            <details class="risk-reason"><summary id="project-status" class="status-pill">—</summary><div id="risk-reasons"></div></details>
           </div>
           <div class="meta-block">
             <span>最终截止</span>
@@ -59,45 +110,65 @@
         </div>
       </section>
 
-      <section class="principle-strip" aria-label="Product principle">
-        <span class="principle-index">01</span>
-        <p><strong>没有检测到证据，不等于这个人没有工作。</strong>TeamPlane 只陈述可验证的产物状态，不推断态度，不生成个人排名。</p>
-        <span class="principle-tag">private-first</span>
-      </section>
 
       <div id="leader-view" class="view-panel">
-        <section class="workspace-grid">
+        <section class="plan-full">
           <div class="panel dag-panel">
             <div class="panel-head">
               <div>
                 <p class="eyebrow">PROJECT MANIFEST → DAG</p>
-                <h2>任务与证据状态</h2>
+                <h2>项目计划与状态</h2>
               </div>
-              <div class="legend">
+              <div class="legend"><button type="button" class="button subtle tiny" id="plan-add-task">＋ 加一条任务</button><button type="button" class="button subtle tiny" data-review-open="">审读与任务变更</button>
                 <span><i class="dot pass"></i>已验收</span>
                 <span><i class="dot review"></i>待验收</span>
                 <span><i class="dot fail"></i>需修订</span>
               </div>
             </div>
-            <div class="dag-scroll">
-              <div id="task-dag" class="dag-grid" aria-live="polite"></div>
+            <div id="plan-toolbar" class="plan-toolbar" aria-live="polite"></div>
+            <div id="plan-proposal" class="plan-proposal is-hidden" aria-live="polite"></div>
+            <form id="plan-import-form" class="plan-import is-hidden" autocomplete="off">
+              <label class="plan-import-label">
+                <span>粘贴计划：每行一个任务，写「标题｜负责人｜截止｜工时｜验收1；验收2」；也可以直接贴 JSON。</span>
+                <textarea id="plan-import-text" rows="5" placeholder="清洗数据｜张三｜2030-01-20｜6｜有字段说明；有清洗脚本"></textarea>
+              </label>
+              <div class="plan-import-actions">
+                <button type="submit" class="button dark tiny">读入为草稿</button>
+                <button type="button" class="button subtle tiny" id="plan-import-cancel">取消</button>
+              </div>
+            </form>
+            <div id="plan-adjust" class="plan-adjust is-hidden" aria-live="polite"></div>
+            <div class="task-list-wrap">
+              <div class="task-list-head" aria-hidden="true">
+                <span>KEY</span>
+                <span>任务</span>
+                <span>截止时间</span>
+                <span>负责人</span>
+                <span>当前进度</span>
+                <span>当前成果</span>
+              </div>
+              <div id="task-dag" class="task-list" aria-live="polite"></div>
             </div>
             <div class="panel-foot">
-              <span>任务按前后依赖顺序排列。</span>
+              <span>任务按前后依赖顺序排列，点任意一行查看详情与审读记录。</span>
               <span id="task-summary" class="mono"></span>
             </div>
           </div>
+        </section>
 
+        <section class="side-grid">
           <aside class="side-stack">
             <section class="panel inbox-panel">
               <div class="panel-head compact">
                 <div>
                   <p class="eyebrow">LEADER INBOX</p>
-                  <h2>DAG 变更预览与风险</h2>
+                  <h2>任务协助、交接与风险</h2>
                 </div>
                 <span class="count-badge" id="pending-count">0</span>
               </div>
-              <div id="leader-dag-previews"></div>
+              <div id="leader-submissions" class="submission-list"></div>
+              <div id="leader-help"></div>
+              <div id="leader-handoffs"></div>
               <div id="risk-list" class="risk-list"></div>
             </section>
 
@@ -113,6 +184,7 @@
           </aside>
         </section>
 
+
         <section class="lower-grid">
           <div class="panel activity-panel">
             <div class="panel-head compact">
@@ -125,22 +197,8 @@
             <div id="event-list" class="timeline"></div>
           </div>
 
-          <div class="panel copilot-panel">
-            <div class="panel-head compact">
-              <div>
-                <p class="eyebrow">LEADER COPILOT</p>
-                <h2>基于事实的参谋</h2>
-              </div>
-              <span class="mode-chip" id="leader-copilot-mode">待提问</span>
-            </div>
-            <div id="leader-copilot-output" class="copilot-output">
-              我可以基于当前任务、证据状态和风险，给出下一步决策选项。不会推断谁“不努力”。
-            </div>
-            <form class="copilot-form" id="leader-copilot-form">
-              <input id="leader-copilot-input" placeholder="例如：现在最该处理什么？" autocomplete="off" />
-              <button class="button dark" type="submit">询问</button>
-            </form>
-          </div>
+          <section class="panel team-room" id="leader-room"></section>
+
         </section>
 
         <section class="panel replan-panel">
@@ -168,23 +226,10 @@
         </div>
         <div class="member-grid">
           <section class="member-main">
+            <details class="panel project-overview"><summary>全组任务进展</summary><div id="member-overview"></div></details>
             <div id="member-task-list" class="member-task-list"></div>
-            <div class="panel copilot-panel member-copilot">
-              <div class="panel-head compact">
-                <div>
-                  <p class="eyebrow">MEMBER COPILOT</p>
-                  <h2>任务助手</h2>
-                </div>
-                <span class="mode-chip" id="member-copilot-mode">待提问</span>
-              </div>
-              <div id="member-copilot-output" class="copilot-output">
-                只需要上传一个最小可检查产物。我可以先做格式与验收项检查。
-              </div>
-              <form class="copilot-form" id="member-copilot-form">
-                <input id="member-copilot-input" placeholder="例如：我现在只有半成品，怎么办？" autocomplete="off" />
-                <button class="button dark" type="submit">询问</button>
-              </form>
-            </div>
+            <section class="panel team-room" id="member-room"></section>
+
           </section>
           <aside class="member-aside">
             <section class="panel disclosure-panel">
@@ -197,6 +242,11 @@
               <h2>沟通记录</h2>
               <div id="member-notices"></div>
             </section>
+            <section class="panel delivery-panel">
+              <p class="eyebrow">MY DELIVERABLES</p>
+              <h2>我的提交</h2>
+              <div id="member-deliveries" class="delivery-list"></div>
+            </section>
             <section class="panel evidence-guide">
               <p class="eyebrow">EVIDENCE, NOT CHECK-INS</p>
               <p>不需要填写“完成 80%”。上传代码、数据、草稿、决策记录或截图；系统会说明哪些验收项已覆盖，哪些还无法判断。</p>
@@ -205,104 +255,109 @@
         </div>
       </div>
 
-      <div id="manual-audit-view" class="view-panel is-hidden">
-        <section class="panel">
+      <div id="community-view" class="view-panel is-hidden">
+        <section class="panel community-panel">
           <div class="panel-head">
             <div>
-              <p class="eyebrow">MANUAL AUDIT WORKBENCH</p>
-              <h2>人工审核台（与审计 Agent 对等上下文与操作）</h2>
+              <p class="eyebrow">SHARED SPACE · 组长端与成员端共用</p>
+              <h2>公共空间</h2>
+            </div>
+            <div class="community-tabs" role="tablist" aria-label="公共空间分区">
+              <button class="community-tab is-active" type="button" role="tab" data-community-tab="docs" aria-selected="true">项目参考资料库</button>
+              <button class="community-tab" type="button" role="tab" data-community-tab="deliverables" aria-selected="false">产出成果仓库</button>
+              <button class="community-tab" type="button" role="tab" data-community-tab="drafts" aria-selected="false">草稿库</button>
+              <button class="community-tab" type="button" role="tab" data-community-tab="ledger" aria-selected="false">项目流水</button>
             </div>
           </div>
-          <div id="manual-audit-list" class="stack"></div>
+          <p class="community-lead" id="community-lead"></p>
+          <div class="community-grid">
+            <div class="community-main">
+              <div id="community-toolbar" class="community-toolbar"></div>
+              <form id="ledger-import-form" class="ledger-import-form is-hidden">
+                <span>有一份流水文件？上传后让 Agent 先识别，再逐条确认入账。</span>
+                <input id="ledger-import-file" type="file" accept=".csv,.txt,.md,.xlsx,.xls,.pdf,.docx" />
+                <button type="submit" class="button subtle tiny" id="ledger-import-preview">识别流水</button>
+              </form>
+              <div id="ledger-import-panel" class="ledger-import is-hidden" aria-live="polite"></div>
+              <div id="community-list" class="community-list" aria-live="polite"></div>
+            </div>
+            <aside class="community-side">
+              <div id="community-stats" class="community-stats"></div>
+              <form id="community-upload-form" class="community-upload">
+                <p class="eyebrow" id="community-upload-eyebrow">UPLOAD</p>
+                <h3 id="community-upload-title">上传资料</h3>
+                <input type="hidden" id="community-upload-kind" value="docs" />
+                <input type="hidden" id="community-upload-draft" value="" />
+                <label id="community-upload-draft-wrap" class="is-hidden">
+                  <span>追加到哪份草稿</span>
+                  <select id="community-upload-draft-select"></select>
+                </label>
+                <label id="community-upload-name-wrap">
+                  <span>标题（留空用文件名）</span>
+                  <input id="community-upload-name" maxlength="120" placeholder="例如：课程评分细则" />
+                </label>
+                <label id="community-upload-task-wrap" class="is-hidden">
+                  <span>对应任务</span>
+                  <select id="community-upload-task"></select>
+                </label>
+                <label>
+                  <span>选择文件（≤ 16 MiB）</span>
+                  <input id="community-upload-file" type="file" />
+                </label>
+                <p class="community-hint" id="community-upload-hint"></p>
+                <button type="submit" class="button dark" id="community-upload-submit">上传</button>
+              </form>
+              <form id="ledger-form" class="community-upload is-hidden">
+                <p class="eyebrow">LEDGER ENTRY</p>
+                <h3>记一笔流水</h3>
+                <div class="ledger-row2">
+                  <label>
+                    <span>收支</span>
+                    <select id="ledger-kind">
+                      <option value="expense">支出</option>
+                      <option value="income">收入</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>分类</span>
+                    <select id="ledger-category"></select>
+                  </label>
+                </div>
+                <label>
+                  <span>明细</span>
+                  <input id="ledger-title" maxlength="120" placeholder="例如：打印答辩材料" />
+                </label>
+                <div class="ledger-row2">
+                  <label>
+                    <span>金额（元）</span>
+                    <input id="ledger-amount" inputmode="decimal" placeholder="例如：128.50" />
+                  </label>
+                  <label>
+                    <span>发生日期</span>
+                    <input id="ledger-date" type="date" />
+                  </label>
+                </div>
+                <label>
+                  <span>落实人</span>
+                  <select id="ledger-owner"></select>
+                </label>
+                <label>
+                  <span>备注（可空）</span>
+                  <textarea id="ledger-note" rows="2" maxlength="1000" placeholder="为什么花这笔、谁先垫的"></textarea>
+                </label>
+                <label>
+                  <span>发票/票据（可多选，≤ 16 MiB/张）</span>
+                  <input id="ledger-files" type="file" multiple />
+                </label>
+                <p class="community-hint" id="ledger-hint">金额按元填写，系统按分入账；票据谁都能看，只有记账人和组长能删。</p>
+                <button type="submit" class="button dark" id="ledger-submit">保存流水</button>
+              </form>
+            </aside>
+          </div>
         </section>
       </div>
 
-      <div id="compiler-view" class="view-panel is-hidden">
-        <section class="panel" style="margin-bottom: 16px;">
-          <div class="panel-head">
-            <div>
-              <p class="eyebrow">PROJECT COMPILER · LAYER 1 SPEC</p>
-              <h2>独立编译与局部结构改动工作台</h2>
-            </div>
-            <div class="top-actions">
-              <span id="compiler-session-badge" class="mode-chip">未创建草稿会话</span>
-              <button type="button" class="button subtle" id="compiler-new-session">新建草稿会话</button>
-              <button type="button" class="button primary" id="compiler-commit-btn">提交为第一层变更预览</button>
-            </div>
-          </div>
-          <p class="muted" style="margin: 0 0 12px;">
-            所有任务改派、增删节点与依赖调整都在隔离草稿会话中迭代，不会污染运行态事件流；点击「提交为第一层变更预览」后需由组长在工作台显式批准才会生效。
-          </p>
-          <div class="lower-grid">
-            <div class="panel">
-              <div class="panel-head compact">
-                <div>
-                  <p class="eyebrow">MULTI-CHANNEL SOURCES</p>
-                  <h3>项目参考资料</h3>
-                </div>
-              </div>
-              <form id="compiler-source-form" class="stack" style="margin-bottom: 12px;">
-                <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                  <select id="compiler-source-channel">
-                    <option value="upload">组长上传 (upload)</option>
-                    <option value="canvas">教学平台导入 (canvas)</option>
-                    <option value="lms">课程系统 (lms)</option>
-                  </select>
-                  <input id="compiler-source-file" type="file" required />
-                  <button type="submit" class="button dark tiny">上传资料</button>
-                </div>
-              </form>
-              <div id="compiler-sources-list" class="stack"></div>
-            </div>
 
-            <div class="panel">
-              <div class="panel-head compact">
-                <div>
-                  <p class="eyebrow">QUICK REASSIGN / PARTIAL PATCH</p>
-                  <h3>快速局部改派与约束调整</h3>
-                </div>
-              </div>
-              <form id="compiler-patch-form" class="stack">
-                <label>
-                  <span>目标任务</span>
-                  <select id="compiler-task-select"></select>
-                </label>
-                <label>
-                  <span>改派负责人（留空表示不改派）</span>
-                  <select id="compiler-owner-select"></select>
-                </label>
-                <label>
-                  <span>放行策略（留空表示不变）</span>
-                  <select id="compiler-policy-select">
-                    <option value="">保持不变</option>
-                    <option value="auto_pass">Agent 自动放行 (auto_pass)</option>
-                    <option value="leader_gate">必须组长终审 (leader_gate)</option>
-                  </select>
-                </label>
-                <label>
-                  <span>调整原因</span>
-                  <input id="compiler-patch-reason" placeholder="例如：根据画像与负载平衡调整分工" />
-                </label>
-                <button type="submit" class="button dark">加入草稿变更</button>
-              </form>
-            </div>
-          </div>
-
-          <div class="panel" style="margin-top: 16px;">
-            <div class="panel-head compact">
-              <div>
-                <p class="eyebrow">MULTI-TURN COMPILER AGENT</p>
-                <h3>多轮对话式结构调整（Pydantic AI 只读检索资料与画像）</h3>
-              </div>
-            </div>
-            <form id="compiler-iterate-form" class="copilot-form">
-              <input id="compiler-instruction" placeholder="例如：结合上传的评分细则和成员画像，把 T2 改派给最合适的人并补充复现验收项" autocomplete="off" />
-              <button type="submit" class="button dark">迭代草稿</button>
-            </form>
-            <div id="compiler-turns-list" class="stack" style="margin-top: 12px;"></div>
-          </div>
-        </section>
-      </div>
 
       <div id="profiles-view" class="view-panel is-hidden">
         <section class="panel">
@@ -312,7 +367,7 @@
               <h2>小组成员人物画像（供 Compiler 分工参考）</h2>
             </div>
           </div>
-          <div class="lower-grid">
+          <div class="lower-grid" style="padding: 0 22px 22px;">
             <div class="panel">
               <div class="panel-head compact">
                 <div>
@@ -320,7 +375,7 @@
                   <h3>录入或更新成员画像</h3>
                 </div>
               </div>
-              <form id="profile-ingest-form" class="stack">
+              <form id="profile-ingest-form" class="stack" style="padding: 14px 19px 18px;">
                 <label>
                   <span>成员</span>
                   <select id="profile-member-select"></select>
@@ -356,8 +411,8 @@
                     <span>GitHub 用户名</span>
                     <input id="profile-github-username" placeholder="例如：octocat" />
                   </label>
-                  <label style="display:flex; align-items:center; gap:6px;">
-                    <input id="profile-github-live" type="checkbox" checked style="width:auto;" />
+                  <label class="wb-inline">
+                    <input id="profile-github-live" type="checkbox" checked />
                     <span>实时拉取公开 GitHub 仓库语言与主题</span>
                   </label>
                 </div>
@@ -372,16 +427,353 @@
                   <h3>当前项目成员画像</h3>
                 </div>
               </div>
-              <div id="profiles-list" class="stack"></div>
+              <div id="profiles-list" class="stack" style="padding: 14px 19px 18px;"></div>
+            </div>
+          </div>
+          <div class="panel" style="margin: 0 22px 22px;">
+            <div class="panel-head compact">
+              <div>
+                <p class="eyebrow">PUBLISHED PERSONAS</p>
+                <h3>成员公开的画像</h3>
+              </div>
+            </div>
+            <div id="people-public-list" class="stack" style="padding: 14px 19px 18px;"></div>
+          </div>
+        </section>
+
+      </div>
+
+      <dialog id="transfer-dialog" class="transfer-dialog">
+        <form id="transfer-form" method="dialog">
+          <p class="eyebrow">FORWARD</p>
+          <h3 id="transfer-title">转发文件</h3>
+          <p class="community-meta" id="transfer-file"></p>
+          <div id="transfer-members" class="transfer-members"></div>
+          <label>
+            <span>附言（可空）</span>
+            <textarea id="transfer-note" rows="2" maxlength="1000" placeholder="例如：这是最新版，麻烦你按这个改"></textarea>
+          </label>
+          <div class="transfer-actions">
+            <button type="button" class="button subtle" id="transfer-cancel">取消</button>
+            <button type="submit" class="button dark" id="transfer-send">转发</button>
+          </div>
+        </form>
+      </dialog>
+
+<section id="people-view" class="view-panel is-hidden">
+        <section class="panel people-panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">MY PROFILE · PRIVATE BY DEFAULT</p>
+              <h2>我的画像</h2>
+            </div>
+            <div class="people-tabs" role="tablist">
+              <button class="people-tab is-active" type="button" data-people-tab="me" role="tab">我的画像</button>
+              <button class="people-tab" type="button" data-people-tab="agents" role="tab">Agent 画像</button>
+            </div>
+          </div>
+          <p class="panel-note">
+            画像只影响 agent 怎么跟你配合，不参与任何排名。每个字段都要你自己勾「公开」，别人才能看到；
+            没勾的字段在别人眼里根本不存在。
+          </p>
+
+          <div class="people-body" data-people-pane="me">
+            <div class="people-form">
+              <div class="people-fields" id="people-fields"></div>
+              <div class="settings-actions">
+                <button id="people-save" class="button dark" type="button">保存画像</button>
+                <button id="people-summarize" class="button subtle" type="button">用 AI 概括</button>
+                <span id="people-status" class="settings-status"></span>
+              </div>
+            </div>
+            <aside class="people-side">
+              <article class="panel-sub">
+                <p class="eyebrow">HOW AGENTS READ ME</p>
+                <h3>AI 概括</h3>
+                <p id="people-summary" class="people-summary">还没生成。点「用 AI 概括」，让模型读一遍你的画像，写成两段「怎么跟你配合」。</p>
+                <p id="people-summary-model" class="people-hint"></p>
+              </article>
+              <article class="panel-sub">
+                <p class="eyebrow">WHAT OTHERS SEE</p>
+                <h3>别人看到的我</h3>
+                <div id="people-public" class="people-public"></div>
+              </article>
+            </aside>
+          </div>
+
+          <div class="people-body is-hidden" data-people-pane="agents">
+            <div class="people-agent-list" id="people-agent-list"></div>
+            <div class="people-agent-form">
+              <p class="eyebrow" id="people-agent-eyebrow">AGENT</p>
+              <h3 id="people-agent-name">先选左边的 agent</h3>
+              <label class="people-field">
+                <span>你希望怎么称呼它</span>
+                <input id="people-agent-call" type="text" maxlength="80" placeholder="例如：老陈、小助手、评审老师" />
+              </label>
+              <label class="people-field">
+                <span>沟通风格</span>
+                <textarea id="people-agent-tone" rows="3" maxlength="2000" placeholder="例如：先给结论再展开；不确定就说不确定；别用感叹号"></textarea>
+              </label>
+              <label class="people-field">
+                <span>工作原则</span>
+                <textarea id="people-agent-principles" rows="4" maxlength="2000" placeholder="例如：改任务板之前先问我；引用文件必须写出路径；每条建议都要给可验证的下一步"></textarea>
+              </label>
+              <div class="settings-actions">
+                <button id="people-agent-save" class="button dark" type="button">保存约定</button>
+                <span id="people-agent-status" class="settings-status"></span>
+              </div>
+              <p class="people-hint">
+                这些文字会进入该 agent 的系统提示词，作为它承认的工作约定。它可以因此换口吻、换顺序，
+                但不能越过事实边界与工具规则，也不能替你做审批。
+              </p>
             </div>
           </div>
         </section>
-      </div>
+      </section>
+
+      <section id="settings-view" class="view-panel is-hidden">
+        <section class="panel settings-panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">MODEL ROUTING</p>
+              <h2>模型 API</h2>
+            </div>
+            <span class="mode-chip" id="settings-model-badge">读取中</span>
+          </div>
+          <p class="panel-note">保存后立即生效，不用重启服务。Key 只写不读回：留空表示保持原值，点「清空 Key」才会真的删掉。</p>
+          <form id="settings-model-form" class="settings-form">
+            <label><span>网关地址</span><input id="settings-base-url" placeholder="https://models.sjtu.edu.cn/api/v1" autocomplete="off" /></label>
+            <div class="settings-row2">
+              <label><span>模型 id</span><input id="settings-model" placeholder="deepseek-chat" autocomplete="off" /></label>
+              <label><span>API Key（留空保持不变）</span><input id="settings-key" type="password" placeholder="sk-…" autocomplete="off" /></label>
+            </div>
+            <details class="settings-fallback">
+              <summary>可选：思考模型 / 视觉模型 / 回落网关</summary>
+              <div class="settings-row2">
+                <label><span>思考模型</span><input id="settings-reasoning" placeholder="留空则按网关默认" autocomplete="off" /></label>
+                <label><span>视觉模型</span><input id="settings-vision" placeholder="留空则按网关默认" autocomplete="off" /></label>
+              </div>
+              <div class="settings-row2">
+                <label><span>回落网关地址</span><input id="settings-fallback-url" placeholder="留空表示不启用回落" autocomplete="off" /></label>
+                <label><span>回落模型 id</span><input id="settings-fallback-model" placeholder="留空表示不启用回落" autocomplete="off" /></label>
+              </div>
+              <label><span>回落 Key（留空沿用主 Key）</span><input id="settings-fallback-key" type="password" autocomplete="off" /></label>
+            </details>
+            <div class="settings-actions">
+              <button class="button dark" type="submit">保存模型设置</button>
+              <button class="button subtle" type="button" id="settings-test">测试连接</button>
+              <button class="button subtle tiny" type="button" id="settings-clear-key">清空 Key</button>
+              <span id="settings-model-status" class="settings-status" role="status"></span>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel settings-panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">WEB PREFERENCES</p>
+              <h2>网页设置</h2>
+            </div>
+            <span class="mode-chip" id="settings-general-badge">读取中</span>
+          </div>
+          <form id="settings-general-form" class="settings-form">
+            <label><span>显示时区（时间按这个时区渲染）</span><select id="settings-timezone"></select></label>
+            <label class="settings-check"><input type="checkbox" id="settings-show-reasoning" /> <span>对话里默认展示思考过程</span></label>
+            <label class="settings-check"><input type="checkbox" id="settings-stream" /> <span>回答用流式输出（关掉后要等整段生成完才出现）</span></label>
+            <div class="settings-actions">
+              <button class="button dark" type="submit">保存网页设置</button>
+              <span id="settings-general-status" class="settings-status" role="status"></span>
+            </div>
+          </form>
+        </section>
+      </section>
     </main>
 
     <footer>
-      <span>TeamPlane v0.4 · 人机混合团队控制平面</span>
+      <span>TeamPlane v0.8.0 · 本地演示可切换身份，请使用演示内容</span>
+      
     </footer>
+    </div>
+
+    <aside class="dock" id="dock">
+      <div class="dock-head">
+        <div class="dock-tabs" role="tablist" aria-label="工作台分区">
+          <button class="dock-tab is-active" data-dock="chat" type="button">对话</button>
+          <button class="dock-tab" data-dock="skills" type="button">技能</button>
+          <button class="dock-tab" data-dock="plugins" type="button">插件</button>
+          <button class="dock-tab" data-dock="mcp" type="button">MCP</button>
+          <button class="dock-tab" data-dock="sjtu" type="button">交大</button>
+        </div>
+        <button class="dock-toggle" id="dock-toggle" type="button" title="收起工作台" aria-label="收起工作台">»</button>
+      </div>
+      <div class="dock-body">
+        <section class="dock-pane" data-pane="chat">
+          <div id="dock-chat-empty" class="dock-empty is-hidden">
+            <p class="eyebrow">ASSISTANT</p>
+            <h3>助手随身份切换</h3>
+            <p class="muted">对话框始终跟着你当前的身份（组长端 / 成员端），换页面不会断开。</p>
+          </div>
+          <div class="panel copilot-panel dock-copilot is-hidden" data-copilot="leader">
+            <div class="panel-head compact">
+              <div>
+                <p class="eyebrow">LEADER COPILOT</p>
+                <h2>组长任务助手</h2>
+              </div>
+              <span class="mode-chip" id="leader-copilot-mode">待提问</span>
+            </div>
+            <div class="memory-hint" id="leader-copilot-memory">记忆：这个项目里的对话会自动接上。</div>
+            <div id="leader-copilot-output" class="copilot-output">
+              我可以基于当前任务、证据状态和风险，给出下一步决策选项。不会推断谁“不努力”。
+            </div>
+            <div class="chat-tools"><details id="leader-copilot-notes"></details><button class="chat-link" data-chat-refresh type="button">刷新对话</button></div>
+            <div class="chat-options">
+              <label><input type="checkbox" id="leader-copilot-thinking" checked /> 显示思考过程</label>
+              <label><input type="checkbox" id="leader-copilot-deep" /> 深度思考（较慢）</label>
+            </div>
+            <div class="tool-rack" data-tool-rack>
+              <div class="tool-rack-head">
+                <span class="tool-rack-summary" data-tool-rack-summary>这次不点名工具，由 Agent 自己判断要不要调</span>
+                <span class="tool-rack-actions">
+                  <button type="button" class="chat-link" data-tool-rack-clear>清空</button>
+                  <button type="button" class="button subtle tiny" data-tool-rack-toggle>选择工具</button>
+                </span>
+              </div>
+              <div class="tool-rack-body is-hidden" data-tool-rack-body></div>
+            </div>
+            <div class="skill-chips plan-chips">
+              <button type="button" data-plan-action="analyze">分析项目 · 出计划</button>
+              <button type="button" data-plan-action="import">手动导入计划</button>
+            </div>
+            <div class="skill-chips">
+              <button type="button" data-chat-skill="weekly-report">写周报</button>
+              <button type="button" data-chat-skill="slide-deck">做汇报幻灯</button>
+              <button type="button" data-chat-skill="data-table">整理成表格</button>
+              <button type="button" data-chat-skill="meeting-notes">会议纪要</button>
+            </div>
+            <div class="chat-attach" data-attach-panel="leader">
+              <div class="chat-attach-list" id="leader-attach-list"></div>
+              <div class="chat-attach-row">
+                <button type="button" class="chat-attach-btn" data-attach-for="leader">＋ 添加文件</button>
+                <span class="chat-attach-hint">pdf / docx / xlsx / pptx / txt，单件 ≤ 16 MiB</span>
+                <input type="file" id="leader-attach-input" data-attach-input="leader" multiple hidden />
+              </div>
+            </div>
+            <form class="copilot-form" id="leader-copilot-form">
+              <input maxlength="6000" id="leader-copilot-input" placeholder="例如：现在最该处理什么？" autocomplete="off" />
+              <button class="button dark" type="submit">询问</button>
+            </form>
+          </div>
+          <div class="panel copilot-panel member-copilot dock-copilot is-hidden" data-copilot="member">
+              <div class="panel-head compact">
+                <div>
+                  <p class="eyebrow">MEMBER COPILOT</p>
+                  <h2>任务助手</h2>
+                </div>
+                <span class="mode-chip" id="member-copilot-mode">待提问</span>
+              </div>
+              <div class="memory-hint" id="member-copilot-memory">记忆：这个项目里的对话会自动接上。</div>
+              <div id="member-copilot-output" class="copilot-output">
+                只需要上传一个最小可检查作品。我可以先做格式与验收项检查。
+              </div>
+              <div class="chat-tools"><details id="member-copilot-notes"></details><button class="chat-link" data-chat-refresh type="button">刷新对话</button></div>
+              <div class="chat-options">
+                <label><input type="checkbox" id="member-copilot-thinking" checked /> 显示思考过程</label>
+                <label><input type="checkbox" id="member-copilot-deep" /> 深度思考（较慢）</label>
+              </div>
+            <div class="tool-rack" data-tool-rack>
+              <div class="tool-rack-head">
+                <span class="tool-rack-summary" data-tool-rack-summary>这次不点名工具，由 Agent 自己判断要不要调</span>
+                <span class="tool-rack-actions">
+                  <button type="button" class="chat-link" data-tool-rack-clear>清空</button>
+                  <button type="button" class="button subtle tiny" data-tool-rack-toggle>选择工具</button>
+                </span>
+              </div>
+              <div class="tool-rack-body is-hidden" data-tool-rack-body></div>
+            </div>
+            <div class="skill-chips">
+                <button type="button" data-chat-skill="weekly-report">写周报</button>
+                <button type="button" data-chat-skill="data-table">整理成表格</button>
+                <button type="button" data-chat-skill="meeting-notes">会议纪要</button>
+              </div>
+            <div class="chat-attach" data-attach-panel="member">
+              <div class="chat-attach-list" id="member-attach-list"></div>
+              <div class="chat-attach-row">
+                <button type="button" class="chat-attach-btn" data-attach-for="member">＋ 添加文件</button>
+                <span class="chat-attach-hint">pdf / docx / xlsx / pptx / txt，单件 ≤ 16 MiB</span>
+                <input type="file" id="member-attach-input" data-attach-input="member" multiple hidden />
+              </div>
+            </div>
+            <form class="copilot-form" id="member-copilot-form">
+                <input maxlength="6000" id="member-copilot-input" placeholder="例如：我现在只有半成品，怎么办？" autocomplete="off" />
+                <button class="button dark" type="submit">询问</button>
+              </form>
+            </div>
+        </section>
+        <section class="dock-pane is-hidden" data-pane="skills">
+      <div id="workspace-view" class="dock-workspace">
+        <div class="workspace-grid">
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">SKILL WORKBENCH</p>
+                <h2>技能工作台 · 直接交付文件</h2>
+              </div>
+              <div class="skill-tools">
+                <span class="mode-chip" id="skill-count-badge">0 个可用</span>
+                <button class="button subtle tiny" id="skill-refresh" type="button">刷新</button>
+              </div>
+            </div>
+            <div id="skill-grid" class="skill-grid"></div>
+            <div class="skill-section-head">
+              <h3>最近的产出</h3>
+              <button class="button subtle tiny" id="skill-outputs-refresh" type="button">刷新</button>
+            </div>
+            <div id="skill-outputs-list" class="skill-outputs"></div>
+          </section>
+          <aside class="panel">
+            <div class="panel-head compact">
+              <div>
+                <p class="eyebrow">RUN ONE</p>
+                <h2>运行一次</h2>
+              </div>
+              <span class="mode-chip" id="skill-selected-badge">未选择</span>
+            </div>
+            <form id="skill-run-form" class="skill-run-form">
+              <label>技能<input id="skill-run-name" readonly placeholder="从左侧选择" /></label>
+              <label>附加要求<textarea id="skill-run-instruction" rows="4" placeholder="例如：面向评审，突出这两周的证据与风险，控制在两页"></textarea></label>
+              <label>以谁的身份<select id="skill-run-member"></select></label>
+              <button class="button dark" id="skill-run-btn" type="submit" disabled>运行技能</button>
+            </form>
+            <div id="skill-run-status" class="skill-run-status is-hidden"></div>
+          </aside>
+        </div>
+      </div>
+        </section>
+        <section class="dock-pane is-hidden" data-pane="plugins">
+          <div class="dock-section-head">
+            <div><p class="eyebrow">PLUGINS</p><h3>插件与投递通道</h3></div>
+            <button class="button subtle tiny" id="dock-plugins-refresh" type="button">刷新</button>
+          </div>
+          <div id="dock-plugins-list" class="dock-list"></div>
+          <div id="dock-runtime" class="runtime-note" aria-live="polite"></div>
+        </section>
+        <section class="dock-pane is-hidden" data-pane="mcp">
+          <div class="dock-section-head">
+            <div><p class="eyebrow">MCP SERVERS</p><h3>MCP 服务</h3></div>
+            <button class="button subtle tiny" id="dock-mcp-refresh" type="button">刷新</button>
+          </div>
+          <div id="dock-mcp-list" class="dock-list"></div>
+        </section>
+        <section class="dock-pane is-hidden" data-pane="sjtu">
+          <div class="dock-section-head">
+            <div><p class="eyebrow">SJTU ZONE</p><h3>交大专区</h3></div>
+            <button class="button subtle tiny" id="dock-sjtu-refresh" type="button">刷新</button>
+          </div>
+          <div id="dock-sjtu-status" class="dock-status"></div>
+          <div id="dock-sjtu-zones" class="dock-list"></div>
+        </section>
+      </div>
+    </aside>
   </div>
 
   <dialog id="artifact-dialog" class="modal">
@@ -389,14 +781,18 @@
       <div class="modal-head">
         <div>
           <p class="eyebrow">SUBMIT EVIDENCE</p>
-          <h2 id="artifact-title">提交中间产物</h2>
+          <h2 id="artifact-title">提交中间作品</h2>
         </div>
         <button type="button" class="icon-button" id="artifact-close" aria-label="关闭">×</button>
       </div>
       <input type="hidden" id="artifact-task-id" />
       <input type="hidden" id="artifact-member-id" />
+      <label id="artifact-task-picker-wrap" class="is-hidden">
+        <span>提交给哪个任务</span>
+        <select id="artifact-task-picker"></select>
+      </label>
       <label>
-        <span>选择任意文件，或在下方粘贴正文</span>
+        <span>选择文件（最多 16 MiB），或在下方粘贴正文</span>
         <input id="artifact-file" type="file" />
       </label>
       <label>
@@ -404,8 +800,8 @@
         <input id="artifact-filename" value="progress.md" required />
       </label>
       <label>
-        <span>产物内容</span>
-        <textarea id="artifact-content" rows="10" placeholder="粘贴草稿、JSON、代码或实验记录（选择二进制文件时可留空）…"></textarea>
+        <span>作品内容</span>
+        <textarea id="artifact-content" rows="10" placeholder="粘贴草稿、JSON、代码或实验记录…" required></textarea>
       </label>
       <label>
         <span>类型</span>
@@ -416,10 +812,12 @@
           <option value="retrospective">复盘记录</option>
         </select>
       </label>
-      <p class="modal-hint">提交后会自动运行一次审计。审计失败只表示需要修订，不构成对人的评价。</p>
+      <fieldset id="work-recipients"></fieldset>
+      <label id="share-sample-label" hidden><span><input type="checkbox" id="share-sample" style="width:auto"> 共享本次填写的完整文本给下游负责人（最多 64 KiB）</span></label>
+      <p class="modal-hint">组长可审阅提交的作品。提交后可以在作品列表中选择其他接收人。</p>
       <div class="modal-actions">
         <button type="button" class="button ghost" id="artifact-cancel">取消</button>
-        <button type="submit" class="button primary">提交并审计</button>
+        <button type="submit" class="button primary">提交并审阅</button>
       </div>
     </form>
   </dialog>
@@ -443,16 +841,84 @@
         <span>希望得到什么帮助</span>
         <input id="blocker-help" placeholder="例如：字段映射或 Mock 数据" />
       </label>
-      <p class="modal-hint">这是成员主动确认的阻塞，系统不会据此推断投入程度。</p>
+      <p class="modal-hint">提交后，组长和任务助手可查看这两项内容。助手可以在项目风险摘要中引用与任务有关的信息。</p>
       <div class="modal-actions">
         <button type="button" class="button ghost" id="blocker-cancel">取消</button>
-        <button type="submit" class="button dark">提交阻塞</button>
+        <button type="submit" class="button dark">提交协助请求</button>
       </div>
     </form>
   </dialog>
 
+  <dialog id="task-detail-dialog" class="modal task-detail-dialog" aria-labelledby="task-detail-heading">
+    <header class="modal-head">
+      <div>
+        <p class="eyebrow" id="task-detail-eyebrow">TASK DETAIL</p>
+        <h2 id="task-detail-heading">任务详情</h2>
+      </div>
+      <button type="button" class="icon-button" id="task-detail-close" aria-label="关闭">×</button>
+    </header>
+    <div id="task-detail-body" class="task-detail-body"></div>
+  </dialog>
+
+  <dialog id="task-edit-dialog" class="modal task-edit-dialog" aria-labelledby="task-edit-heading">
+    <form id="task-edit-form" autocomplete="off">
+      <header class="modal-head">
+        <div>
+          <p class="eyebrow" id="task-edit-eyebrow">EDIT TASK</p>
+          <h2 id="task-edit-heading">调整这条任务</h2>
+        </div>
+        <button type="button" class="icon-button" id="task-edit-close" aria-label="关闭">×</button>
+      </header>
+      <div class="task-edit-grid">
+        <label class="wide"><span>任务名称</span><input id="task-edit-title" required maxlength="120" /></label>
+        <label><span>截止时间</span><input id="task-edit-due" type="date" /></label>
+        <label><span>预估工时</span><input id="task-edit-hours" type="number" min="0.5" step="0.5" /></label>
+        <label><span>负责人</span><select id="task-edit-owner"></select></label>
+        <label><span>依赖（任务编号，逗号分隔）</span><input id="task-edit-deps" placeholder="T1, T2" /></label>
+        <label class="wide"><span>验收标准（用；分隔）</span><textarea id="task-edit-checks" rows="3"></textarea></label>
+        <label class="wide"><span>任务说明</span><textarea id="task-edit-desc" rows="3"></textarea></label>
+      </div>
+      <p id="task-edit-status" class="settings-status" aria-live="polite"></p>
+      <footer class="task-edit-actions">
+        <button type="submit" class="button dark tiny" id="task-edit-save">保存改动</button>
+        <button type="button" class="button subtle tiny" id="task-edit-delete">删除这条任务</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="review-dialog" class="modal review-dialog" aria-labelledby="review-heading">
+    <header class="review-head"><h2 id="review-heading">审读与任务变更</h2>
+      <button type="button" class="button subtle tiny" id="review-close">关闭</button></header>
+    <label class="review-picker">选择任务<select id="review-task"></select></label>
+    <div id="review-body"></div>
+    <section id="change-list" aria-live="polite"></section>
+  </dialog>
+  <dialog id="share-dialog" class="modal">
+    <form id="share-form">
+      <h2>共享这条想法</h2>
+      <label>接收人将看到以下文字<textarea id="share-preview" maxlength="6000" required rows="5"></textarea></label>
+      <button id="share-draft" class="button subtle" type="button">从我的原话生成摘要</button>
+      <label>可见范围<select id="share-audience"><option value="selected">指定成员</option><option value="project">全组成员</option></select></label>
+      <div id="share-people"></div>
+      <p id="share-status" role="status"></p>
+      <div class="modal-actions"><button type="button" id="share-close" class="button subtle">取消</button>
+        <button class="button dark" id="share-save">确认共享</button></div>
+    </form>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=0.4"></script>
-  <script src="/static/workbench.js?v=0.4"></script>
+  <script src="/static/streams.js?v=0.8.12"></script>
+  <script src="/static/conversation.js?v=0.8.12"></script>
+  <script src="/static/assistance.js?v=0.8.12"></script>
+  <script src="/static/team-room.js?v=0.8.12"></script>
+  <script src="/static/review.js?v=0.8.12"></script>
+  <script src="/static/workbench.js?v=0.8.12"></script>
+  <script src="/static/community.js?v=0.8.12"></script>
+  <script src="/static/workspace.js?v=0.8.12"></script>
+  <script src="/static/plan.js?v=0.8.12"></script>
+  <script src="/static/settings.js?v=0.8.12"></script>
+  <script src="/static/people.js?v=0.8.12"></script>
+  <script src="/static/chat-tools.js?v=0.8.12"></script>
+  <script src="/static/dock.js?v=0.8.12"></script>
+  <script src="/static/app.js?v=0.8.12"></script>
 </body>
 </html>

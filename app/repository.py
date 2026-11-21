@@ -10,7 +10,11 @@ from app.utils import dumps, iso, loads, new_id
 
 
 class Repository:
-    """Small SQLite repository backed by an append-only event log."""
+    """Small SQLite repository.
+
+    The control plane is intentionally storage-light for the MVP. The interface
+    is kept narrow so it can be replaced by Postgres without touching agents.
+    """
 
     def __init__(self, database: Database):
         self.database = database
@@ -158,7 +162,6 @@ class Repository:
         title: str,
         description: str = "",
         status: TaskStatus | str = TaskStatus.PROPOSED,
-        release_policy: str = "auto_pass",
         dependencies: list[str] | None = None,
         required_skills: list[str] | None = None,
         acceptance_criteria: list[str] | None = None,
@@ -173,11 +176,11 @@ class Repository:
         self._write(
             """
             INSERT INTO tasks
-              (id, project_id, manifest_key, title, description, status, release_policy, dependencies_json,
+              (id, project_id, manifest_key, title, description, status, dependencies_json,
                required_skills_json, acceptance_criteria_json, expected_artifacts_json,
                output_contract_id, estimated_hours, due_at, evidence_due_at,
-               created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               release_policy, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'leader_gate', ?, ?)
             """,
             (
                 task_id,
@@ -186,7 +189,6 @@ class Repository:
                 title,
                 description,
                 status.value if isinstance(status, TaskStatus) else str(status),
-                release_policy,
                 dumps(dependencies or []),
                 dumps(required_skills or []),
                 dumps(acceptance_criteria or []),
@@ -221,30 +223,29 @@ class Repository:
             (project_id, key),
         )
 
+    JSON_ALIASES = {
+        "dependencies": "dependencies_json",
+        "upstream_context": "upstream_context_json",
+        "required_skills": "required_skills_json",
+        "acceptance_criteria": "acceptance_criteria_json",
+        "expected_artifacts": "expected_artifacts_json",
+    }
+
     def update_task(self, task_id: str, **fields: Any) -> dict[str, Any]:
-        json_aliases = {
-            "dependencies": "dependencies_json",
-            "upstream_context": "upstream_context_json",
-            "required_skills": "required_skills_json",
-            "acceptance_criteria": "acceptance_criteria_json",
-            "expected_artifacts": "expected_artifacts_json",
-        }
         normalized: dict[str, Any] = {}
         for key, value in fields.items():
-            if key in json_aliases:
-                normalized[json_aliases[key]] = (
-                    value if isinstance(value, str) else dumps(value)
-                )
-            else:
+            column = self.JSON_ALIASES.get(key)
+            if column is None:
                 normalized[key] = value
-
+            else:
+                normalized[column] = value if isinstance(value, str) else dumps(value)
+        fields = normalized
         allowed = {
             "title",
             "description",
             "owner_id",
             "proposed_owner_id",
             "status",
-            "release_policy",
             "dependencies_json",
             "upstream_context_json",
             "projection_stale",
@@ -257,16 +258,16 @@ class Repository:
             "due_at",
             "evidence_due_at",
         }
-        unknown = set(normalized) - allowed
+        unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unsupported task fields: {sorted(unknown)}")
-        if not normalized:
+        if not fields:
             return self.require_task(task_id)
-        normalized["updated_at"] = iso()
-        assignments = ", ".join(f"{key} = ?" for key in normalized)
+        fields["updated_at"] = iso()
+        assignments = ", ".join(f"{key} = ?" for key in fields)
         self._write(
             f"UPDATE tasks SET {assignments} WHERE id = ?",
-            (*normalized.values(), task_id),
+            (*fields.values(), task_id),
         )
         return self.require_task(task_id)
 
@@ -288,29 +289,44 @@ class Repository:
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         artifact_id = new_id("art")
-        self._write(
-            """
-            INSERT INTO artifacts
-              (id, project_id, task_id, member_id, filename, kind, content_path,
-               external_uri, sha256, version, metadata_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(version),0)+1 FROM artifacts WHERE task_id=?), ?, ?)
-            """,
-            (
-                artifact_id,
-                project_id,
-                task_id,
-                member_id,
-                filename,
-                kind,
-                content_path,
-                external_uri,
-                sha256,
-                task_id,
-                dumps(metadata or {}),
-                iso(),
-            ),
-        )
+        with self.database.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO artifacts
+                  (id, project_id, task_id, member_id, filename, kind, content_path,
+                   external_uri, sha256, version, metadata_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(version),0)+1 FROM (SELECT version FROM artifacts WHERE task_id=? UNION ALL SELECT version FROM removed_versions WHERE task_id=?)), ?, ?)
+                """,
+                (
+                    artifact_id,
+                    project_id,
+                    task_id,
+                    member_id,
+                    filename,
+                    kind,
+                    content_path,
+                    external_uri,
+                    sha256,
+                    task_id,
+                    task_id,
+                    dumps(metadata or {}),
+                    iso(),
+                ),
+            )
+            connection.execute("""UPDATE tasks SET updated_at=?, status=CASE WHEN status='blocked'
+                                  THEN status ELSE 'evidence_received' END WHERE id=?""", (iso(), task_id))
         return self.require_artifact(artifact_id)
+
+    shared_sample_sql = """SELECT * FROM artifacts WHERE task_id = ?
+        AND json_extract(metadata_json, '$.share_sample') = 1
+        ORDER BY version DESC, rowid DESC LIMIT 1"""
+
+    def latest_shared_sample(self, task_id):
+        return self._one(self.shared_sample_sql, (task_id,))
+
+    def handoff_check(self, artifact_id, task_id):
+        return self._one("SELECT * FROM handoff_checks WHERE artifact_id=? AND target_id=?",
+                         (artifact_id, task_id))
 
     def require_artifact(self, artifact_id: str) -> dict[str, Any]:
         artifact = self._one("SELECT * FROM artifacts WHERE id = ?", (artifact_id,))
@@ -376,7 +392,10 @@ class Repository:
 
     def latest_evidence(self, task_id: str) -> dict[str, Any] | None:
         return self._one(
-            "SELECT * FROM evidence_records WHERE task_id = ? ORDER BY created_at DESC LIMIT 1",
+            """SELECT e.* FROM evidence_records e JOIN tasks t ON t.id=e.task_id
+               WHERE t.id=? AND e.spec_revision=t.spec_revision AND e.artifact_id=(
+                   SELECT id FROM artifacts WHERE task_id=t.id ORDER BY version DESC LIMIT 1)
+               ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1""",
             (task_id,),
         )
 
@@ -460,28 +479,18 @@ class Repository:
         )
 
     def update_risk(self, risk_id: str, **fields: Any) -> dict[str, Any]:
-        json_aliases = {
-            "evidence_refs": "evidence_refs_json",
-            "options": "options_json",
-        }
-        normalized: dict[str, Any] = {}
-        for key, value in fields.items():
-            if key in json_aliases:
-                normalized[json_aliases[key]] = (
-                    value if isinstance(value, str) else dumps(value)
-                )
-            else:
-                normalized[key] = value
-
         allowed = {"level", "summary", "evidence_refs_json", "options_json", "status"}
-        unknown = set(normalized) - allowed
+        unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unsupported risk fields: {sorted(unknown)}")
-        normalized["updated_at"] = iso()
-        assignments = ", ".join(f"{key} = ?" for key in normalized)
+        for key in ("options_json", "evidence_refs_json"):
+            if key in fields and not isinstance(fields[key], str):
+                fields[key] = dumps(fields[key])
+        fields["updated_at"] = iso()
+        assignments = ", ".join(f"{key} = ?" for key in fields)
         self._write(
             f"UPDATE risks SET {assignments} WHERE id = ?",
-            (*normalized.values(), risk_id),
+            (*fields.values(), risk_id),
         )
         return self.require_risk(risk_id)
 
@@ -597,7 +606,7 @@ class Repository:
             (risk_id,),
         )
 
-    # ----------------------------------------------------- append-only events
+    # ----------------------------------------------------------------- events
     def add_event(
         self,
         *,
@@ -610,27 +619,64 @@ class Repository:
         self._write(
             """
             INSERT INTO events (id, project_id, seq, type, actor, payload_json, created_at)
-            VALUES (
-                ?, ?,
-                (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE project_id = ?),
-                ?, ?, ?, ?
-            )
+            VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE project_id = ?),
+                    ?, ?, ?, ?)
             """,
             (event_id, project_id, project_id, event_type, actor, dumps(payload or {}), iso()),
         )
         return self._one("SELECT * FROM events WHERE id = ?", (event_id,))  # type: ignore[return-value]
+
+    def list_events(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM events WHERE project_id = ? ORDER BY seq DESC, created_at DESC LIMIT ?",
+            (project_id, limit),
+        )
 
     def latest_event_seq(self, project_id: str) -> int:
         row = self._one(
             "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events WHERE project_id = ?",
             (project_id,),
         )
-        return int(row["max_seq"]) if row else 0
+        return int((row or {}).get("max_seq") or 0)
 
-    def list_events(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    # ------------------------------------------------------------ dag previews
+    def add_dag_preview(
+        self,
+        *,
+        project_id: str,
+        task_id: str,
+        action: str,
+        reason: str,
+        preview: dict[str, Any],
+    ) -> dict[str, Any]:
+        preview_id = new_id("prev")
+        self._write(
+            """
+            INSERT INTO dag_previews (id, project_id, task_id, action, reason, preview_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (preview_id, project_id, task_id, action, reason, dumps(preview), iso()),
+        )
+        return self.require_dag_preview(preview_id)
+
+    def require_dag_preview(self, preview_id: str) -> dict[str, Any]:
+        item = self._one("SELECT * FROM dag_previews WHERE id = ?", (preview_id,))
+        if item is None:
+            raise ValueError(f"dag preview not found: {preview_id}")
+        return item
+
+    def list_dag_previews(
+        self, project_id: str, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        if status:
+            return self._all(
+                "SELECT * FROM dag_previews WHERE project_id = ? AND status = ? "
+                "ORDER BY created_at DESC, rowid DESC",
+                (project_id, status),
+            )
         return self._all(
-            "SELECT * FROM events WHERE project_id = ? ORDER BY seq DESC, created_at DESC LIMIT ?",
-            (project_id, limit),
+            "SELECT * FROM dag_previews WHERE project_id = ? ORDER BY created_at DESC, rowid DESC",
+            (project_id,),
         )
 
     # -------------------------------------------------------------- agent runs
@@ -671,86 +717,6 @@ class Repository:
 
     def touch_project(self, project_id: str) -> None:
         self._write("UPDATE projects SET updated_at = ? WHERE id = ?", (iso(), project_id))
-
-    # ------------------------------------------------------------ dag previews
-    def add_dag_preview(
-        self,
-        *,
-        project_id: str,
-        task_id: str,
-        action: str,
-        reason: str,
-        preview: dict[str, Any],
-    ) -> dict[str, Any]:
-        preview_id = new_id("prev")
-        now = iso()
-        self._write(
-            """
-            INSERT INTO dag_previews (
-                id, project_id, task_id, action, reason, preview_json, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-            """,
-            (preview_id, project_id, task_id, action, reason, dumps(preview), now),
-        )
-        return self.require_dag_preview(preview_id)
-
-    def require_dag_preview(self, preview_id: str) -> dict[str, Any]:
-        row = self._one("SELECT * FROM dag_previews WHERE id = ?", (preview_id,))
-        if not row:
-            raise ValueError(f"dag preview not found: {preview_id}")
-        return row
-
-    def list_dag_previews(
-        self, project_id: str, status: str | None = None
-    ) -> list[dict[str, Any]]:
-        if status:
-            return self._all(
-                "SELECT * FROM dag_previews WHERE project_id = ? AND status = ? ORDER BY created_at DESC",
-                (project_id, status),
-            )
-        return self._all(
-            "SELECT * FROM dag_previews WHERE project_id = ? ORDER BY created_at DESC",
-            (project_id,),
-        )
-
-    def decide_dag_preview(self, preview_id: str, approved: bool) -> dict[str, Any]:
-        status = "approved" if approved else "rejected"
-        self._write(
-            "UPDATE dag_previews SET status = ?, decided_at = ? WHERE id = ?",
-            (status, iso(), preview_id),
-        )
-        return self.require_dag_preview(preview_id)
-
-    # -------------------------------------------------------------- chat turns
-    def add_chat_turn(
-        self,
-        *,
-        project_id: str,
-        scope: str,
-        question: str,
-        reply: str,
-        mode: str,
-    ) -> dict[str, Any]:
-        turn_id = new_id("trn")
-        self._write(
-            """
-            INSERT INTO chat_turns (id, project_id, scope, question, reply, mode, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (turn_id, project_id, scope, question, reply, mode, iso()),
-        )
-        return self._one("SELECT * FROM chat_turns WHERE id = ?", (turn_id,))  # type: ignore[return-value]
-
-    def list_chat_turns(
-        self, project_id: str, scope: str, limit: int = 20
-    ) -> list[dict[str, Any]]:
-        rows = self._all(
-            "SELECT * FROM chat_turns WHERE project_id = ? AND scope = ? "
-            "ORDER BY rowid DESC LIMIT ?",
-            (project_id, scope, limit),
-        )
-        rows.reverse()
-        return rows
 
 
 def count_words(text: str) -> int:

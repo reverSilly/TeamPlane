@@ -81,16 +81,19 @@ def seed_demo(repository: Repository, artifact_dir: Path) -> str | None:
         ),
     }
 
+    # source_ref 必须指向真实存在的材料，否则需求就是无法核对的假指针。
+    _write_rubric(artifact_dir, project_id)
+
     manifest = ProjectManifest(
         title=project["title"],
         course=project["course"],
         summary="把骑行数据加工为可复现的指标、图表和报告，并保持接口字段一致。",
         deadline=now + timedelta(days=3),
         requirements=[
-            Requirement(id="R1", title="数据清洗过程可复现", source_ref="rubric.p1"),
-            Requirement(id="R2", title="指标口径与字段契约一致", source_ref="rubric.p2"),
-            Requirement(id="R3", title="图表能支持结论且注明局限", source_ref="rubric.p3"),
-            Requirement(id="R4", title="报告结构完整并逐项回应评分标准", source_ref="rubric.p4"),
+            Requirement(id="R1", title="数据清洗过程可复现", source_ref="rubric.md#p1"),
+            Requirement(id="R2", title="指标口径与字段契约一致", source_ref="rubric.md#p2"),
+            Requirement(id="R3", title="图表能支持结论且注明局限", source_ref="rubric.md#p3"),
+            Requirement(id="R4", title="报告结构完整并逐项回应评分标准", source_ref="rubric.md#p4"),
         ],
         contracts=[
             ContractSpec(
@@ -292,6 +295,34 @@ def seed_demo(repository: Repository, artifact_dir: Path) -> str | None:
         },
     )
     return project_id
+
+
+RUBRIC_DOC = """# CS337 数据分析课程大作业评分标准
+
+每个评分项都可以在需求（requirements）里通过 rubric.md#pN 直接引用。
+
+## p1 数据清洗过程可复现（20%）
+说明缺失值、异常行程与重复记录的处理规则，给出可重跑的清洗命令与依赖版本。
+只写结论、不给命令或记录的，本项按部分完成处理。
+
+## p2 指标口径与字段契约一致（30%）
+所有下游使用的 JSON 必须满足约定的字段名与单位（user_id / started_at / distance_km）。
+字段改名需同步提供映射表，否则视为未满足契约。
+
+## p3 图表能支持结论且注明局限（25%）
+每张图都要说明它支撑哪个结论、样本量与已知偏差；只放图不解释的不计分。
+
+## p4 报告结构完整并逐项回应评分标准（25%）
+报告需包含问题、数据、方法、结果、局限与复现附录，并逐条回应 p1-p3。
+"""
+
+
+def _write_rubric(artifact_dir: Path, project_id: str) -> Path:
+    directory = Path(artifact_dir) / project_id
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "rubric.md"
+    path.write_text(RUBRIC_DOC, encoding="utf-8")
+    return path
 
 
 def _write_artifact(

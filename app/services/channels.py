@@ -30,23 +30,14 @@ class WebhookChannel:
 
     name = "webhook"
 
-    def __init__(self, timeout: float = 5.0):
+    def __init__(self, endpoints: dict[str, str], timeout: float = 5.0):
+        self.endpoints = endpoints
         self.timeout = timeout
 
-    def deliver(self, intervention: dict[str, Any], member: dict[str, Any] | None) -> bool:
-        if not member:
+    def deliver(self, intervention, member) -> bool:
+        target = self.endpoints.get(member["id"]) if member else None
+        if not target or not target.startswith("https://") or intervention["audience"] != "member":
             return False
-        webhook_url = next(
-            (
-                link
-                for link in member.get("evidence_links", [])
-                if isinstance(link, str) and link.startswith("webhook://")
-            ),
-            None,
-        )
-        if not webhook_url:
-            return False
-        target = "https://" + webhook_url.removeprefix("webhook://")
         try:
             httpx.post(
                 target,
@@ -56,17 +47,17 @@ class WebhookChannel:
                     "member_id": member["id"],
                     "channel": intervention["channel"],
                 },
-                timeout=self.timeout,
-            )
+                timeout=self.timeout, follow_redirects=False,
+            ).raise_for_status()
             return True
         except Exception as exc:  # pragma: no cover - external webhook path
-            logger.warning("Webhook delivery failed for %s: %s", member["id"], exc)
+            logger.warning("Webhook delivery failed for %s (%s)", member["id"], type(exc).__name__)
             return False
 
 
 class ChannelDispatcher:
     def __init__(self, channels: list[MessageChannel] | None = None):
-        self.channels: list[MessageChannel] = channels or [WebInboxChannel(), WebhookChannel()]
+        self.channels: list[MessageChannel] = channels or [WebInboxChannel()]
 
     def dispatch(self, intervention: dict[str, Any], member: dict[str, Any] | None) -> list[str]:
         delivered: list[str] = []
