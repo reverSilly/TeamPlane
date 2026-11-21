@@ -1,21 +1,31 @@
 from __future__ import annotations
 
-# Public comparison creates shame and destroys signal quality.
+import re
+
+FORBIDDEN_PHRASES = [
+    "划水",
+    "拖延",
+    "大家都等你",
+    "怎么还没交",
+    "不负责任",
+    "态度有问题",
+    "拖后腿",
+    "偷懒",
+]
+
+# Interventions that may be shown to the whole team are deliberately disabled
+# in the MVP. Public comparison creates shame and destroys signal quality.
 ALLOWED_CHANNELS = {"private", "leader_inbox"}
 ALLOWED_AUDIENCES = {"member", "leader"}
 
-MEMBER_TONE_GATE_SYSTEM = """你在审核一条即将发给小组成员的私信。
 
-要求：
-1. 不能包含指责、居高临下、或对成员态度/能力的评价；
-2. 语气必须柔性，先提供具体帮助或低门槛台阶，再约一个很小的下一步。
-
-只返回 JSON：{"pass": true|false, "reason": "不超过40字"}"""
-
-
-def assert_allowed_route(audience: str, channel: str) -> None:
-    if audience not in ALLOWED_AUDIENCES or channel not in ALLOWED_CHANNELS:
-        raise ValueError(f"communication policy violation: unsupported route {audience}/{channel}")
+def assert_safe_message(message: str) -> None:
+    lowered = message.lower()
+    for phrase in FORBIDDEN_PHRASES:
+        if phrase.lower() in lowered:
+            raise ValueError(f"communication policy violation: forbidden phrase {phrase!r}")
+    if re.search(r"(排名|倒数|绩效)\s*[:：]", message):
+        raise ValueError("communication policy violation: public ranking language")
 
 
 def disclosure_for_member(*, reason: str, shared_fields: list[str]) -> dict[str, object]:

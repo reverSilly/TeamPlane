@@ -9,10 +9,12 @@ from fastapi.responses import Response
 from app.schemas import (
     AssignmentEdit,
     CopilotMessage,
+    LeaderChange,
     MemberCreate,
     ProjectCreate,
     ReplanDecision,
 )
+from app.services.leadership import transfer_leader
 from app.utils import iso, parse_iso
 
 router = APIRouter(prefix="/api", tags=["projects"])
@@ -22,18 +24,41 @@ def ctx(request: Request):
     return request.app.state.ctx
 
 
+def _default_project(repo, projects: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pick the project a bare visit should land on.
+
+    "Newest first" used to decide this, so an empty draft (or a project created
+    a minute ago) hijacked the landing page and the workspace looked empty: no
+    members, no chat history. A project somebody actually set up is the honest
+    default; the newest one is only the tie-breaker.
+    """
+    best, best_score = projects[0], -1
+    for item in projects:
+        score = len(repo.list_members(item["id"]))
+        if score > best_score:
+            best, best_score = item, score
+    return best
+
+
 @router.get("/bootstrap")
-def bootstrap(request: Request) -> dict[str, Any]:
+def bootstrap(request: Request, project_id: str | None = None) -> dict[str, Any]:
+    """Everything the shell needs on first paint: the project list, the active
+    project, and that project's members. `project_id` lets the left rail switch
+    projects without reloading unrelated state."""
     context = ctx(request)
     projects = context.repo.list_projects()
     if not projects:
-        return {"projects": [], "demo_project_id": None}
-    project = projects[0]
+        return {"projects": [], "project_id": None, "demo_project_id": None, "members": []}
+    project = None
+    if project_id:
+        project = next((item for item in projects if item["id"] == project_id), None)
+    project = project or _default_project(context.repo, projects)
     return {
         "projects": [
             {"id": item["id"], "title": item["title"], "status": item["status"]}
             for item in projects
         ],
+        "project_id": project["id"],
         "demo_project_id": project["id"],
         "members": context.repo.list_members(project["id"]),
     }
@@ -44,19 +69,44 @@ def create_project(body: ProjectCreate, request: Request) -> dict[str, Any]:
     deadline = parse_iso(body.deadline)
     if not deadline:
         raise HTTPException(status_code=400, detail="invalid deadline")
-    project = ctx(request).repo.create_project(
+    repo = ctx(request).repo
+    project = repo.create_project(
         title=body.title,
         brief=body.brief,
         course=body.course,
         deadline=iso(deadline),
     )
-    ctx(request).repo.add_event(
+    repo.add_event(
         project_id=project["id"],
         event_type="project.created",
         actor="human:leader",
         payload={"title": project["title"]},
     )
-    return project
+    # 新项目必须自带组长身份。组长对话的 owner 就是 leader 成员 id，缺了它
+    # currentSpeaker() 为空，提问一次都存不下来——用户看到的就是「对话被清空」。
+    leader_name = (body.owner_name or "").strip() or "组长"
+    leader = repo.add_member(
+        project_id=project["id"], name=leader_name, role="leader", available_hours=6.0
+    )
+    repo.add_event(
+        project_id=project["id"],
+        event_type="member.joined",
+        actor="human:leader",
+        payload={"member_id": leader["id"], "name": leader["name"], "role": "leader"},
+    )
+    return {**project, "leader": leader}
+
+
+@router.post("/projects/{project_id}/leader")
+def change_leader(project_id: str, body: LeaderChange, request: Request) -> dict[str, Any]:
+    """创建者默认是组长，之后可以在这里换人（旧组长降为成员）。"""
+    repo = ctx(request).repo
+    try:
+        members = transfer_leader(repo, project_id, body.member_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    leader = next((m for m in members if m["role"] == "leader"), None)
+    return {"project_id": project_id, "leader": leader, "members": members}
 
 
 @router.get("/projects")
@@ -182,7 +232,9 @@ def risks(project_id: str, request: Request, status: str | None = "open") -> lis
 def leader_copilot(
     project_id: str, body: CopilotMessage, request: Request
 ) -> dict[str, Any]:
-    return ctx(request).copilot.leader_reply(project_id, body.message)
+    return ctx(request).copilot.leader_reply(
+        project_id, body.message, body.request_id, use=body.use, uploads=body.uploads
+    )
 
 
 @router.post("/replans/{proposal_id}/decision")

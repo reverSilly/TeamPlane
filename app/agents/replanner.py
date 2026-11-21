@@ -3,12 +3,17 @@ from __future__ import annotations
 from typing import Any
 
 from app.agents.llm import LLMClient
-from app.agents.prompts import REPLAN_SYSTEM
+from app.agents.outputs import ReplanProposal
+from app.agents.registry import get_agent
 from app.config import Settings
 from app.models import RiskLevel
 from app.phases import current_phase
 from app.repository import Repository
+from app.services.agent_tools import build_read_tools
 
+# Fixed vocabulary, not fixed policy: the UI and the decision handler need to
+# know what kind of move a proposal is making. What the move *is* comes from the
+# model.
 ACTIONS = {
     "reduce_scope",
     "split_task",
@@ -20,7 +25,7 @@ ACTIONS = {
 
 
 class Replanner:
-    """Propose explicit, reversible moves via LLM. No rule-based fallbacks."""
+    """Propose explicit, reversible moves. Never silently reassign people."""
 
     def __init__(self, repository: Repository, llm: LLMClient, settings: Settings):
         self.repo = repository
@@ -35,7 +40,7 @@ class Replanner:
             if self.repo.replan_for_risk(risk["id"]):
                 continue
             task = self.repo.require_task(risk["task_id"]) if risk["task_id"] else None
-            changes = self._changes(project_id, risk, task)
+            changes, method = self._changes(project_id, risk, task)
             if not changes:
                 continue
             summary = self._summary(project_id, risk, task, changes)
@@ -52,20 +57,22 @@ class Replanner:
                 payload={
                     "replan_id": proposal["id"],
                     "risk_id": risk["id"],
-                    "method": "model",
+                    "method": method,
                 },
             )
             created.append(proposal)
         return created
 
+    # ------------------------------------------------------------------- model
     def _changes(
         self, project_id: str, risk: dict[str, Any], task: dict[str, Any] | None
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Return (changes, method). Empty changes means "use the fallback"."""
         if self.llm.enabled:
             asked = self._ask(project_id, risk, task)
             if asked:
-                return asked
-        return []
+                return asked, "model"
+        return self._fallback(project_id, risk, task), "fallback"
 
     def _ask(
         self, project_id: str, risk: dict[str, Any], task: dict[str, Any] | None
@@ -76,19 +83,32 @@ class Replanner:
             for member in members
             if member["role"] != "observer"
         ]
-        phase = current_phase(self.settings)
+        phase = current_phase(self.settings, self.repo.require_project(project_id))
 
+        owner = ""
+        if task:
+            holder = self.repo.get_member(task["owner_id"]) if task.get("owner_id") else None
+            owner = holder["name"] if holder else "未分配"
+        ask = (
+            f"## 风险\n{risk['summary']}\n"
+            f"## 涉及任务\n{task['title'] if task else '项目整体'}\n"
+            f"（状态 {task['status'] if task else '—'}，"
+            f"负责人 {owner or '—'}，"
+            f"截止 {task['due_at'] if task else '—'}，"
+            f"预估 {task['estimated_hours'] if task else 0} 小时）\n"
+            f"## 成员\n" + "\n".join(member_lines) + "\n\n"
+            "提出 1 到 3 个可逆的动作。按代价从小到大排列："
+            "先试不改人、不改截止的做法，再考虑拆任务或调范围。"
+            "如果现在最好的做法是等一等，就只给 do_nothing_yet 并说明为什么。"
+        )
+        system = f"{get_agent('replan').system}\n\n{phase.briefing()}"
+        if bool(getattr(self.llm, "supports_native_tools", False)):
+            changes = self._ask_with_tools(project_id, system, ask, task, members)
+            if changes:
+                return changes
         payload = self.llm.json(
-            system=f"{REPLAN_SYSTEM}\n\n{phase.briefing()}",
-            user=(
-                f"## 风险\n{risk['summary']}\n"
-                f"## 涉及任务\n{task['title'] if task else '项目整体'}\n"
-                f"（状态 {task['status'] if task else '—'}，预估 {task['estimated_hours'] if task else 0} 小时）\n"
-                f"## 成员\n" + "\n".join(member_lines) + "\n\n"
-                "提出 1 到 3 个可逆的动作。按代价从小到大排列："
-                "先试不改人、不改截止的做法，再考虑拆任务或调范围。"
-                "如果现在最好的做法是等一等，就只给 do_nothing_yet 并说明为什么。"
-            ),
+            system=system,
+            user=ask,
             schema_hint={
                 "changes": [
                     {
@@ -102,10 +122,45 @@ class Replanner:
         )
         if not payload:
             return []
+        items = payload.get("changes")
+        return self._normalise(items if isinstance(items, list) else [], task, members)
 
+    def _ask_with_tools(
+        self,
+        project_id: str,
+        system: str,
+        ask: str,
+        task: dict[str, Any] | None,
+        members: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """The model may read the neighbouring tasks before proposing a move."""
+        spec = get_agent("replan")
+        tools = build_read_tools(self.repo, project=project_id)
+        try:
+            run = self.llm.run_agent(
+                system=system,
+                user=ask,
+                output_type=ReplanProposal,
+                tools=tools,
+                temperature=spec.temperature,
+                request_limit=spec.request_limit,
+            )
+        except Exception:
+            return []
+        output = getattr(run, "output", None)
+        if not isinstance(output, ReplanProposal):
+            return []
+        return self._normalise(output.changes, task, members)
+
+    @staticmethod
+    def _normalise(
+        items: list[Any], task: dict[str, Any] | None, members: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
         by_name = {member["name"]: member for member in members}
         changes = []
-        for item in payload.get("changes") or []:
+        for item in items:
+            if hasattr(item, "model_dump"):
+                item = item.model_dump()
             if not isinstance(item, dict):
                 continue
             action = str(item.get("action", "")).strip()
@@ -131,7 +186,7 @@ class Replanner:
     ) -> str:
         if self.llm.enabled:
             written = self.llm.text(
-                system=f"{REPLAN_SYSTEM}\n\n{current_phase(self.settings).briefing()}",
+                system=f"{get_agent('replan').system}\n\n{current_phase(self.settings, self.repo.require_project(project_id)).briefing()}",
                 user=(
                     f"针对这个风险：{risk['summary']}\n"
                     f"涉及任务：{task['title'] if task else '项目整体'}\n"
@@ -146,6 +201,72 @@ class Replanner:
             f"针对「{task['title'] if task else '项目整体'}」的风险，"
             "建议先缩小本轮范围或重排部分工作；任何人员调整都需征得成员同意。"
         )
+
+    # ---------------------------------------------------------------- fallback
+    def _fallback(
+        self, project_id: str, risk: dict[str, Any], task: dict[str, Any] | None
+    ) -> list[dict[str, Any]]:
+        if not task:
+            return []
+        target = self._lowest_load_member(project_id, exclude=task.get("owner_id"))
+
+        if risk["kind"] == "contract_mismatch":
+            return [{"action": "add_support", "task_id": task["id"],
+                     "target_member_id": task.get("owner_id"),
+                     "detail": "负责人核对字段和单位，提交修订样例并勾选共享。接收人用本版样例读取并回填验证结果。"}]
+        if risk["kind"] in {"no_evidence", "overdue", "workload", "scope_drift"}:
+            return [
+                {
+                    "action": "reduce_scope",
+                    "task_id": task["id"],
+                    "detail": "保留验收所必需的核心路径，把辅助图表/扩展功能移出本轮交付。",
+                    "target_member_id": None,
+                },
+                {
+                    "action": "split_task",
+                    "task_id": task["id"],
+                    "detail": "拆出一个 2 小时内可完成的样例/骨架工作包，便于先建立接口与证据。",
+                    "target_member_id": None,
+                },
+                {
+                    "action": "offer_reassignment",
+                    "task_id": task["id"],
+                    "detail": (
+                        f"若负责人同意，可把辅助工作转给 {target['name']}；必须先由双方确认范围。"
+                        if target
+                        else "当前没有适合接手的成员，优先缩小范围。"
+                    ),
+                    "target_member_id": target["id"] if target else None,
+                },
+            ]
+        return [
+            {
+                "action": "add_support",
+                "task_id": task["id"],
+                "detail": "由 Agent 先提供最小修复示例或 Mock 数据，保留原负责人继续推进。",
+                "target_member_id": task.get("owner_id"),
+            },
+            {
+                "action": "renegotiate_checkpoint",
+                "task_id": task["id"],
+                "detail": "把下一次检查点改为一个可验证的小交付，而不是笼统的完成比例。",
+                "target_member_id": task.get("owner_id"),
+            },
+        ]
+
+    def _lowest_load_member(self, project_id: str, exclude: str | None) -> dict[str, Any] | None:
+        members = [
+            member
+            for member in self.repo.list_members(project_id)
+            if member["role"] != "observer" and member["id"] != exclude
+        ]
+        if not members:
+            return None
+        load: dict[str, float] = {}
+        for task in self.repo.list_tasks(project_id):
+            if task.get("owner_id"):
+                load[task["owner_id"]] = load.get(task["owner_id"], 0.0) + task["estimated_hours"]
+        return min(members, key=lambda member: load.get(member["id"], 0.0))
 
     def decide(self, project_id: str, proposal_id: str, accepted: bool) -> dict[str, Any]:
         proposal = self.repo.require_replan(proposal_id)
@@ -174,6 +295,8 @@ class Replanner:
                         message=(
                             f"{member['name']}，Leader 已同意先提供支持，"
                             f"而不是扩大「{task['title']}」的范围。"
+                            "我可以先给你一份最小修复示例和 Mock 数据，"
+                            "你确认后再决定是否采用。"
                         ),
                         disclosure={
                             "member_visible": True,

@@ -2,24 +2,38 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, BackgroundTasks, Request
 
-from app.schemas import (
-    ArtifactSubmit,
-    BlockerCreate,
-    DagPreviewDecision,
-    DagPreviewRequest,
-    ManualAuditAction,
-    ReviewDecision,
-)
-from app.services.extractors import resolve_artifact_path
+from app.services.handoffs import Handoffs
+from app.services import assistance, changes
+from app.services.review import manual
+from app.schemas import DagPreviewRequest, DagPreviewDecision, ManualAuditAction
+from app.schemas import AssistanceUpdate, HandoffCheck, ArtifactSubmit, BlockerCreate, ReviewDecision
 
 router = APIRouter(prefix="/api", tags=["tasks"])
 
 
 def ctx(request: Request):
     return request.app.state.ctx
+
+
+def _settle_submission(context, task_id: str, decision: str, note: str = ""):
+    """验收通过后把作品整理进成果库；归档失败不能把验收本身也回滚。"""
+    try:
+        return context.submissions.on_review(task_id, decision, note=note)
+    except Exception as exc:  # noqa: BLE001 - the human decision already stands
+        task = context.repo.require_task(task_id)
+        context.repo.add_event(
+            project_id=task["project_id"],
+            event_type="submission.promote_failed",
+            actor="agent:submission",
+            payload={
+                "summary": "验收已通过，但 Agent 归档成果时失败：" + str(exc)[:200],
+                "task_id": task_id,
+                "error": str(exc)[:300],
+            },
+        )
+        return None
 
 
 @router.get("/tasks/{task_id}")
@@ -36,25 +50,15 @@ def get_task(task_id: str, request: Request) -> dict[str, Any]:
 
 @router.get("/tasks/{task_id}/context")
 def task_context(task_id: str, request: Request) -> dict[str, Any]:
-    context = ctx(request)
-    payload = context.artifacts.task_context(task_id)
-    task = context.repo.require_task(task_id)
-    payload["upstream_context"] = task.get("upstream_context") or []
-    payload["release_policy"] = task.get("release_policy", "auto_pass")
-    payload["projection_stale"] = bool(task.get("projection_stale"))
-    payload["projected_seq"] = task.get("projected_seq", 0)
-    return payload
+    return ctx(request).artifacts.task_context(task_id)
 
 
 @router.post("/tasks/{task_id}/artifacts")
 def submit_artifact(
-    task_id: str,
-    body: ArtifactSubmit,
-    background_tasks: BackgroundTasks,
-    request: Request,
+    task_id: str, body: ArtifactSubmit, request: Request, background: BackgroundTasks
 ) -> dict[str, Any]:
     context = ctx(request)
-    artifact = context.artifacts.submit(
+    result = context.submissions.submit_artifact(
         task_id=task_id,
         member_id=body.member_id,
         filename=body.filename,
@@ -63,131 +67,14 @@ def submit_artifact(
         external_uri=body.external_uri,
         metadata=body.metadata,
     )
+    artifact = result["artifact"]
+    # New version => previous audit no longer describes it.
     context.repo.update_task(task_id, projection_stale=1)
     if context.llm.enabled:
-        background_tasks.add_task(
-            context.evidence.recompute_stale_tasks, artifact["project_id"]
+        background.add_task(
+            context.workflow.auditor.recompute_stale_tasks, artifact["project_id"], task_id
         )
-    return {"artifact": artifact}
-
-
-@router.post("/tasks/{task_id}/artifacts/upload")
-async def upload_artifact(
-    task_id: str,
-    background_tasks: BackgroundTasks,
-    request: Request,
-    member_id: str = Form(...),
-    kind: str = Form("document"),
-    file: UploadFile = File(...),
-) -> dict[str, Any]:
-    """Accept any file type (binary or text) via multipart upload without size caps."""
-    raw = await file.read()
-    context = ctx(request)
-    artifact = context.artifacts.submit(
-        task_id=task_id,
-        member_id=member_id,
-        filename=file.filename or "upload.bin",
-        kind=kind,
-        raw_bytes=raw,
-    )
-    context.repo.update_task(task_id, projection_stale=1)
-    if context.llm.enabled:
-        background_tasks.add_task(
-            context.evidence.recompute_stale_tasks, artifact["project_id"]
-        )
-    return {"artifact": artifact}
-
-
-@router.get("/artifacts/{artifact_id}/download")
-def download_artifact(artifact_id: str, request: Request) -> FileResponse:
-    """Full-team artifact download (append-only, no per-member ACLs, path-safe)."""
-    context = ctx(request)
-    item = context.repo.require_artifact(artifact_id)
-    content_path = item.get("content_path")
-    if not content_path:
-        raise HTTPException(status_code=404, detail="artifact has no local file")
-    path = resolve_artifact_path(context.artifacts.artifact_dir, content_path)
-    if path is None:
-        raise HTTPException(status_code=404, detail="artifact file not found")
-    return FileResponse(
-        path,
-        media_type="application/octet-stream",
-        filename=item["filename"],
-    )
-
-
-@router.get("/projects/{project_id}/copilot/history")
-def copilot_history(
-    project_id: str, request: Request, member_id: str | None = None
-) -> dict[str, Any]:
-    """Return append-only multi-turn Copilot conversation history."""
-    scope = member_id or "leader"
-    turns = ctx(request).copilot.history(project_id, scope=scope)
-    return {"project_id": project_id, "scope": scope, "turns": turns}
-
-
-@router.post("/tasks/{task_id}/audit")
-def audit_task(task_id: str, request: Request) -> dict[str, Any]:
-    """Run the tool-using Audit Agent on stale/latest artifacts."""
-    context = ctx(request)
-    task = context.repo.require_task(task_id)
-    records = context.evidence.read_latest(task["project_id"])
-    return {"task": context.repo.require_task(task_id), "audits": records}
-
-
-@router.post("/tasks/{task_id}/manual-audit")
-def manual_audit_task(
-    task_id: str, body: ManualAuditAction, request: Request
-) -> dict[str, Any]:
-    """Equal-capability human fallback actions from the Manual Audit Web UI."""
-    context = ctx(request)
-    task = context.repo.require_task(task_id)
-    return context.evidence.apply_manual_audit(
-        project_id=task["project_id"],
-        task_id=task_id,
-        action=body,
-    )
-
-
-@router.post("/tasks/{task_id}/dag/preview")
-def preview_dag_change(
-    task_id: str, body: DagPreviewRequest, request: Request
-) -> dict[str, Any]:
-    """Preview Layer 1 Spec DAG changes (reject, force_approve, update_spec) before applying."""
-    context = ctx(request)
-    task = context.repo.require_task(task_id)
-    preview = context.reconciler.preview_spec_change(
-        project_id=task["project_id"],
-        task_id=task_id,
-        req=body,
-    )
-    return {"preview": preview}
-
-
-@router.get("/projects/{project_id}/dag/previews")
-def list_dag_previews(project_id: str, request: Request) -> dict[str, Any]:
-    return {"previews": ctx(request).repo.list_dag_previews(project_id)}
-
-
-@router.post("/projects/{project_id}/dag/previews/{preview_id}/decide")
-def decide_dag_preview(
-    project_id: str,
-    preview_id: str,
-    body: DagPreviewDecision,
-    background_tasks: BackgroundTasks,
-    request: Request,
-) -> dict[str, Any]:
-    """Apply or discard a pending Layer 1 DAG change preview."""
-    context = ctx(request)
-    preview = context.reconciler.apply_dag_preview(
-        project_id=project_id,
-        preview_id=preview_id,
-        approved=body.approved,
-        note=body.note,
-    )
-    if body.approved and context.llm.enabled:
-        background_tasks.add_task(context.evidence.recompute_stale_tasks, project_id)
-    return {"preview": preview}
+    return {"artifact": artifact, "draft": result.get("draft"), "submission": result.get("submission")}
 
 
 @router.post("/tasks/{task_id}/blockers")
@@ -203,10 +90,18 @@ def report_blocker(
     return {"event": event, "status": "blocked"}
 
 
+@router.post("/tasks/{task_id}/blockers/{request_id}")
+def update_blocker(task_id: str, request_id: str, body: AssistanceUpdate, request: Request):
+    return assistance.update(ctx(request).repo, task_id, request_id, **body.model_dump())
+
+
 @router.post("/tasks/{task_id}/accept")
 def accept_task(task_id: str, request: Request) -> dict[str, Any]:
     context = ctx(request)
     task = context.artifacts.accept(task_id=task_id)
+    # 验收通过 = 作品可以离开草稿库，由 Agent 整理成成果库条目。
+    _settle_submission(context, task_id, "accept", note="组长已验收通过")
+    # A human gate closes the task: Layer 2 still has to push the new snapshot down.
     context.reconciler.propagate_node_hook(task["project_id"], task_id, "组长已验收通过")
     return task
 
@@ -215,11 +110,70 @@ def accept_task(task_id: str, request: Request) -> dict[str, Any]:
 def review_task(
     task_id: str, body: ReviewDecision, request: Request
 ) -> dict[str, Any]:
-    """Direct leader review call, also propagating Layer 2 downstream hook."""
+    """The gate that actually closes a task: a person reads the report and decides."""
+    decision = ManualAuditAction(new_status="needs_revision" if body.decision == "revise" else "accepted",
+                                 progress_summary=body.note, expected_updated_at=body.expected_updated_at)
     context = ctx(request)
-    if body.decision == "revise":
-        task = context.artifacts.request_revision(task_id=task_id, note=body.note)
-    else:
-        task = context.artifacts.accept(task_id=task_id, note=body.note)
-    context.reconciler.propagate_node_hook(task["project_id"], task_id, body.note)
-    return {"decision": body.decision, "task": task}
+    result = manual(context.repo, task_id, decision)
+    settled = _settle_submission(context, task_id, body.decision, note=body.note)
+    context.reconciler.propagate_node_hook(result["task"]["project_id"], task_id, body.note)
+    return {"decision": body.decision, "task": result["task"], "submission": settled}
+
+
+@router.post("/tasks/{task_id}/handoffs/{artifact_id}/check")
+def confirm_handoff(task_id: str, artifact_id: str, body: HandoffCheck, request: Request):
+    return Handoffs(ctx(request).repo).confirm(task_id, artifact_id, **body.model_dump())
+
+
+@router.post("/tasks/{task_id}/manual-audit")
+def manual_audit(task_id: str, body: ManualAuditAction, request: Request):
+    context = ctx(request)
+    result = manual(context.repo, task_id, body)
+    # 审读台也能直接把状态改成 accepted / needs_revision，归档动作必须跟上，
+    # 否则从弹窗里点通过不会触发成果库，和任务卡上的「确认通过」行为不一致。
+    if body.new_status == "accepted":
+        _settle_submission(context, task_id, "accept", note=body.progress_summary or "")
+    elif body.new_status == "needs_revision":
+        _settle_submission(context, task_id, "revise", note=body.progress_summary or "")
+    return result
+
+
+@router.post("/tasks/{task_id}/audit")
+def audit_task(task_id: str, request: Request):
+    context = ctx(request)
+    task = context.repo.require_task(task_id)
+    reports = context.workflow.auditor.read_latest(task["project_id"], task_id=task_id, retry=True)
+    return {"task": context.repo.require_task(task_id), "audits": reports}
+
+
+@router.post("/tasks/{task_id}/dag/preview")
+def preview_change(task_id: str, body: DagPreviewRequest, request: Request):
+    return {"preview": changes.build(ctx(request).repo, task_id, body, ctx(request).llm)}
+
+
+@router.get("/projects/{project}/dag/previews")
+def list_previews(project: str, request: Request):
+    repo = ctx(request).repo
+    repo.require_project(project)
+    return {"previews": repo._all("SELECT * FROM dag_previews WHERE project_id=? ORDER BY rowid DESC", (project,))}
+
+
+@router.post("/projects/{project}/dag/previews/{preview_id}/decide")
+def decide_preview(project: str, preview_id: str, body: DagPreviewDecision, request: Request):
+    context = ctx(request)
+    preview = changes.decide(context.repo, project, preview_id, body)
+    if body.approved:
+        # Layer 1 changed, so every touched node has to push a fresh snapshot down
+        # into Layer 2 and let the audit agent recompute stale projections.
+        affected = [preview["task_id"]]
+        detail = preview.get("preview") or {}
+        for node in detail.get("node_changes") or []:
+            if node.get("task_id") and node["task_id"] not in affected:
+                affected.append(node["task_id"])
+        for task_id in affected:
+            if context.repo.get_task(task_id) is None:
+                continue  # a preview may have removed the node it started from
+            context.reconciler.propagate_node_hook(
+                project, task_id, body.note or preview.get("reason") or ""
+            )
+    return {"preview": preview}

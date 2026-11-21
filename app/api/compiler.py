@@ -60,7 +60,9 @@ async def upload_compiler_source(
     """Attach any project document (syllabus, rubric, LMS export, etc.) to a draft session."""
     context = ctx(request)
     context.repo.require_project(project_id)
-    raw = await file.read()
+    raw = await file.read(16 * 1024 * 1024 + 1)
+    if len(raw) > 16 * 1024 * 1024:
+        raise ValueError("单个文件上限为 16 MiB")
     doc = context.compiler_module.add_source_file(
         project_id=project_id,
         session_id=session_id,

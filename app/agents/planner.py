@@ -1,18 +1,31 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any
 
 from app.agents.llm import LLMClient
-from app.agents.prompts import ASSIGNMENT_SYSTEM
+from app.agents.outputs import AssignmentProposal
+from app.agents.registry import get_agent
 from app.config import Settings
 from app.models import ProjectStatus, TaskStatus
 from app.phases import current_phase
 from app.repository import Repository
+from app.services.agent_tools import build_read_tools
 from app.utils import iso
 
 
 class AssignmentPlanner:
-    """Propose task assignments via LLM. No rule-based skill-word fallbacks."""
+    """Ask who should take what, and record the reasoning next to the answer.
+
+    This used to be a weighted sum: 0.46 skills + 0.28 capacity + 0.14 preference
+    + 0.12 balance. Those weights were invented, and they produced advice nobody
+    could argue with — the number was the argument.
+
+    Now the model reads the same facts a person would (what the task needs, who
+    said they can spend how many hours, who has done what) and writes a reason.
+    A reason can be disagreed with, which is the point. The planner still never
+    assigns anything: it proposes, and the leader approves.
+    """
 
     def __init__(self, repository: Repository, llm: LLMClient, settings: Settings):
         self.repo = repository
@@ -33,7 +46,10 @@ class AssignmentPlanner:
         if not members:
             raise ValueError("add at least one member before assigning tasks")
 
-        proposals = self._ask(project, tasks, members) or []
+        proposals, method = self._ask(project, tasks, members)
+        if not proposals:
+            proposals = self._by_skill(tasks, members)
+            method = "fallback"
 
         by_key = {task["manifest_key"]: task for task in tasks}
         for proposal in proposals:
@@ -57,18 +73,20 @@ class AssignmentPlanner:
                     {key: value for key, value in item.items() if key != "task_id"}
                     for item in proposals
                 ],
-                "method": "model",
+                "method": method,
             },
         )
         return proposals
 
+    # ------------------------------------------------------------------- model
     def _ask(
         self, project: dict[str, Any], tasks: list[dict[str, Any]], members: list[dict[str, Any]]
-    ) -> list[dict[str, Any]] | None:
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Return (proposals, method). Empty proposals means "use the fallback"."""
         if not self.llm.enabled:
-            return None
+            return [], "fallback"
 
-        phase = current_phase(self.settings)
+        phase = current_phase(self.settings, project)
         task_lines = [
             f"- {task['manifest_key']}｜{task['title']}｜预估 {task['estimated_hours']} 小时"
             f"｜需要 {'、'.join(task.get('required_skills', [])) or '未声明技能'}"
@@ -79,19 +97,28 @@ class AssignmentPlanner:
             f"- {member['name']}｜每周可投入 {member['available_hours']} 小时"
             f"｜自述技能 {'、'.join(member.get('skills', [])) or '未填'}"
             f"｜偏好 {'、'.join(member.get('preferences', [])) or '未填'}"
+            f"｜这段时间不方便 {'、'.join(member.get('busy_windows', [])) or '未填'}"
             for member in members
         ]
 
+        ask = (
+            f"## 任务\n" + "\n".join(task_lines) + "\n\n"
+            f"## 成员\n" + "\n".join(member_lines) + "\n\n"
+            "给每个任务指定一个人。判断时考虑：技能是否够用、这段时间是否腾得出"
+            "（注意每个人声明的「这段时间不方便」，别把工时排在别人明确说忙的时段）、"
+            "谁做能少一次交接、有没有人明显被压太多。"
+            "如果某个任务谁都不太合适，直接说明，并把最愿意试的人排在前面。"
+            "每个人都要有一条 reason，写清你依据的是上文哪一条事实。"
+        )
+        system = f"{get_agent('assignment').system}\n\n{phase.briefing()}"
+        use_tools = bool(getattr(self.llm, "supports_native_tools", False))
+        if use_tools:
+            proposals = self._ask_with_tools(project, system, ask, tasks, members)
+            if proposals:
+                return proposals, "model"
         payload = self.llm.json(
-            system=f"{ASSIGNMENT_SYSTEM}\n\n{phase.briefing()}",
-            user=(
-                f"## 任务\n" + "\n".join(task_lines) + "\n\n"
-                f"## 成员\n" + "\n".join(member_lines) + "\n\n"
-                "给每个任务指定一个人。判断时考虑：技能是否够用、这段时间是否腾得出、"
-                "谁做能少一次交接、有没有人明显被压太多。"
-                "如果某个任务谁都不太合适，直接说明，并把最愿意试的人排在前面。"
-                "每个人都要有一条 reason，写清你依据的是上文哪一条事实。"
-            ),
+            system=system,
+            user=ask,
             schema_hint={
                 "assignments": [
                     {
@@ -105,12 +132,50 @@ class AssignmentPlanner:
             },
         )
         if not payload:
-            return None
+            return [], "fallback"
 
+        items = payload.get("assignments")
+        return self._normalise(items if isinstance(items, list) else [], tasks, members), "model"
+
+    def _ask_with_tools(
+        self,
+        project: dict[str, Any],
+        system: str,
+        ask: str,
+        tasks: list[dict[str, Any]],
+        members: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """The model may look up members and tasks before it decides."""
+        spec = get_agent("assignment")
+        tools = build_read_tools(self.repo, project=project["id"])
+        try:
+            run = self.llm.run_agent(
+                system=system,
+                user=ask,
+                output_type=AssignmentProposal,
+                tools=tools,
+                temperature=spec.temperature,
+                request_limit=spec.request_limit,
+            )
+        except Exception:
+            # Tool calling failing must not lose the whole proposal: fall through
+            # to the prompted-JSON route, which is still a model answer.
+            return []
+        output = getattr(run, "output", None)
+        if not isinstance(output, AssignmentProposal):
+            return []
+        return self._normalise(output.assignments, tasks, members)
+
+    @staticmethod
+    def _normalise(
+        items: list[Any], tasks: list[dict[str, Any]], members: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
         by_name = {member["name"]: member for member in members}
         proposals: list[dict[str, Any]] = []
         used: set[str] = set()
-        for item in payload.get("assignments") or []:
+        for item in items:
+            if hasattr(item, "model_dump"):
+                item = item.model_dump()
             if not isinstance(item, dict):
                 continue
             key = str(item.get("task_key", "")).strip()
@@ -136,8 +201,68 @@ class AssignmentPlanner:
                     "method": "model",
                 }
             )
-        return proposals or None
+        return proposals
 
+    # ---------------------------------------------------------------- fallback
+    def _by_skill(
+        self, tasks: list[dict[str, Any]], members: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """No model: match skill words and spread the load, and say so plainly."""
+        load: dict[str, float] = defaultdict(float)
+        ordered = sorted(tasks, key=lambda task: (len(task["dependencies"]), -task["estimated_hours"]))
+        proposals: list[dict[str, Any]] = []
+        busy = {
+            member["id"]: [str(item) for item in member.get("busy_windows", []) if str(item).strip()]
+            for member in members
+        }
+
+        for task in ordered:
+            required = {skill.lower() for skill in task.get("required_skills", [])}
+
+            def rank(member: dict[str, Any]) -> tuple[int, float, int]:
+                skills = {skill.lower() for skill in member.get("skills", [])}
+                matched = len(required & skills) if required else 0
+                room = member["available_hours"] - load[member["id"]]
+                # 成员声明的「这段时间不方便」是自由文本，没有可靠的时段解析，
+                # 所以不据此硬性排除，只把已声明有冲突的人排在后面，并在理由里说明。
+                return (-matched, -room, len(busy.get(member["id"], [])))
+
+            candidates = sorted(members, key=rank)
+            winner = candidates[0]
+            load[winner["id"]] += task["estimated_hours"]
+            proposals.append(
+                {
+                    "task_key": task["manifest_key"],
+                    "task_title": task["title"],
+                    "member_id": winner["id"],
+                    "member_name": winner["name"],
+                    "reason": (
+                        "未配置模型，按自述技能的字面重合度、剩余可投入时间，"
+                        "并把已声明时段冲突的人排在后面；"
+                        f"当前可投入约 {winner['available_hours'] - load[winner['id']] + task['estimated_hours']:.1f} 小时"
+                        + (
+                            f"；本人声明的不方便时段：{'、'.join(busy[winner['id']])}。"
+                            if busy.get(winner["id"])
+                            else "。"
+                        )
+                    ),
+                    "uncertainty": (
+                        "字面匹配看不出真实熟练度，建议本人确认一次。"
+                        + (
+                            f"另需注意{'、'.join(busy[winner['id']])}的时段冲突。"
+                            if busy.get(winner["id"])
+                            else ""
+                        )
+                    ),
+                    "alternative": (
+                        {"member_name": candidates[1]["name"]} if len(candidates) > 1 else None
+                    ),
+                    "method": "fallback",
+                }
+            )
+        return proposals
+
+    # ----------------------------------------------------------------- approve
     def approve(self, project_id: str) -> list[dict[str, Any]]:
         tasks = self.repo.list_tasks(project_id)
         missing = [task["title"] for task in tasks if not task.get("proposed_owner_id")]

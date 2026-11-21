@@ -7,17 +7,20 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from app.agents.llm import LLMClient
+from app.agents.llm import LLMClient, LLMRuntimeError
 from app.compiler.models import (
     CompilerDraftSession,
     CompilerDraftTurn,
     CompilerSourceDoc,
     SpecPatchOperation,
 )
-from app.models import ManifestTask, ProjectManifest, ReleasePolicy
+from app.models import ManifestTask, ProjectManifest
 from app.profiles.service import ProfileService
 from app.services.extractors import ExtractorRegistry, resolve_artifact_path
 from app.utils import iso, new_id, safe_filename
+
+# v0.8.0 models expose release policy as a Literal, not the A-version enum.
+RELEASE_POLICIES = {"leader_gate", "auto_pass"}
 
 
 class CompilerProposalOutput(BaseModel):
@@ -265,7 +268,7 @@ class CompilerModuleService:
                 if op.estimated_hours is not None:
                     target["estimated_hours"] = op.estimated_hours
                 if op.release_policy is not None:
-                    if op.release_policy not in {p.value for p in ReleasePolicy}:
+                    if op.release_policy not in RELEASE_POLICIES:
                         raise ValueError(f"invalid release_policy: {op.release_policy}")
                     target["release_policy"] = op.release_policy
                 if op.owner_id is not None:
@@ -278,8 +281,8 @@ class CompilerModuleService:
                     raise ValueError(f"task_key already exists: {op.task_key}")
                 if not op.title:
                     raise ValueError("add_task requires title")
-                policy = op.release_policy or ReleasePolicy.AUTO_PASS.value
-                if policy not in {p.value for p in ReleasePolicy}:
+                policy = op.release_policy or "auto_pass"
+                if policy not in RELEASE_POLICIES:
                     raise ValueError(f"invalid release_policy: {policy}")
                 new_task = ManifestTask(
                     id=op.task_key,
@@ -288,7 +291,7 @@ class CompilerModuleService:
                     depends_on=list(op.depends_on or []),
                     acceptance_checks=list(op.acceptance_checks or []),
                     estimated_hours=op.estimated_hours or 4.0,
-                    release_policy=ReleasePolicy(policy),
+                    release_policy=policy,
                 )
                 tasks_list.append(new_task.model_dump(mode="json"))
                 if op.owner_id is not None:
@@ -424,34 +427,40 @@ class CompilerModuleService:
                 "owner_overrides": session.owner_overrides,
             }
 
-        outcome = self.llm.run_agent(
-            system=(
-                "你是 TeamPlane 的独立 Project Compiler Agent。你可以调用只读工具按需查阅项目资料、"
-                "成员人物画像和当前第一层 Spec DAG，再输出严格合法的局部结构变更操作（支持 update_task / "
-                "reassign_task / add_task / remove_task）。不得引入依赖环路或未知 task_key，改派负责人必须填写准确的 member_id。"
-            ),
-            user=json.dumps(
-                {
-                    "project": project_meta,
-                    "instruction": instruction,
-                    "source_doc_count": len(session.source_docs),
-                    "recent_turns": [t.model_dump(mode="json") for t in session.turns[-5:]],
-                },
-                ensure_ascii=False,
-            ),
-            output_type=CompilerProposalOutput,
-            tools=[
-                list_source_docs,
-                inspect_source_doc,
-                get_member_profiles,
-                get_current_manifest,
-            ],
-            temperature=0.1,
-            request_limit=12,
-        )
-        if not outcome.ok or outcome.value is None:
-            return [], f"Compiler Agent 调用失败（{outcome.error_kind}），请重试或直接提交结构化变更。"
-        return outcome.value.operations, outcome.value.summary
+        try:
+            run = self.llm.run_agent(
+                system=(
+                    "你是 TeamPlane 的独立 Project Compiler Agent。你可以调用只读工具按需查阅项目资料、"
+                    "成员人物画像和当前第一层 Spec DAG，再输出严格合法的局部结构变更操作（支持 update_task / "
+                    "reassign_task / add_task / remove_task）。不得引入依赖环路或未知 task_key，改派负责人必须填写准确的 member_id。"
+                ),
+                user=json.dumps(
+                    {
+                        "project": project_meta,
+                        "instruction": instruction,
+                        "source_doc_count": len(session.source_docs),
+                        "recent_turns": [t.model_dump(mode="json") for t in session.turns[-5:]],
+                    },
+                    ensure_ascii=False,
+                ),
+                output_type=CompilerProposalOutput,
+                tools=[
+                    list_source_docs,
+                    inspect_source_doc,
+                    get_member_profiles,
+                    get_current_manifest,
+                ],
+                temperature=0.1,
+                request_limit=12,
+            )
+            output = getattr(run, "output", None)
+            if not isinstance(output, CompilerProposalOutput):
+                raise LLMRuntimeError("parse_error", "模型没有返回可用的编译提案")
+        except LLMRuntimeError as exc:
+            return [], f"Compiler Agent 调用失败（{exc.kind}），请重试或直接提交结构化变更。"
+        except Exception as exc:  # endpoint died mid-run, tool schema rejected, etc.
+            return [], f"Compiler Agent 调用中断（{type(exc).__name__}），请重试或直接提交结构化变更。"
+        return output.operations, output.summary
 
     # --------------------------------------------------- Core delivery payload
     def build_preview_payload(
@@ -514,8 +523,8 @@ class CompilerModuleService:
             if list(spec.depends_on) != list(existing.get("dependencies") or []):
                 change["new_dependencies"] = list(spec.depends_on)
                 changed = True
-            if spec.release_policy.value != (existing.get("release_policy") or "auto_pass"):
-                change["new_release_policy"] = spec.release_policy.value
+            if spec.release_policy != (existing.get("release_policy") or "auto_pass"):
+                change["new_release_policy"] = spec.release_policy
                 changed = True
             new_owner = session.owner_overrides.get(spec.id)
             if new_owner and new_owner != existing.get("owner_id"):
