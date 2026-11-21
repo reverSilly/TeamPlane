@@ -1,0 +1,14 @@
+[
+ {
+  "label": "boot",
+  "expr": "JSON.stringify({project:state.projectId, projects:(state.bootstrap.projects||[]).map(p=>p.title), members:(state.bootstrap.members||[]).length, view:state.view})"
+ },
+ {
+  "label": "out",
+  "expr": "document.querySelector('#leader-copilot-output').textContent.slice(0,60)"
+ },
+ {
+  "label": "url",
+  "expr": "location.search"
+ }
+]

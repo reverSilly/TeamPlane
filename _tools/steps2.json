@@ -1,0 +1,43 @@
+[
+ {
+  "label": "boot",
+  "expr": "JSON.stringify({view:state.view, project:state.projectId, person:chatUI.person, turns:chatUI.turns.length, out:document.querySelector('#leader-copilot-output').textContent.slice(0,40)})"
+ },
+ {
+  "label": "send",
+  "expr": "(()=>{const i=document.querySelector('#leader-copilot-input'); i.value='记住：这个项目的暗号是蓝鲸七号。只回一句确认。'; document.querySelector('#leader-copilot-form').requestSubmit(); return 'submitted';})()",
+  "wait": 22000
+ },
+ {
+  "label": "after-send",
+  "expr": "JSON.stringify({turns:chatUI.turns.length, sending:[...chatUI.sending], out:document.querySelector('#leader-copilot-output').textContent.slice(-60)})"
+ },
+ {
+  "label": "dock-skills",
+  "expr": "(dock.activate('skills'), 'ok')",
+  "wait": 1200
+ },
+ {
+  "label": "dock-chat",
+  "expr": "(dock.activate('chat'), 'ok')",
+  "wait": 1200
+ },
+ {
+  "label": "after-dock",
+  "expr": "document.querySelector('#leader-copilot-output').textContent.slice(-40)"
+ },
+ {
+  "label": "to-member",
+  "expr": "switchView('member').then(()=> 'ok')",
+  "wait": 3000
+ },
+ {
+  "label": "to-leader",
+  "expr": "switchView('leader').then(()=> 'ok')",
+  "wait": 3000
+ },
+ {
+  "label": "after-switch",
+  "expr": "JSON.stringify({turns:chatUI.turns.length, out:document.querySelector('#leader-copilot-output').textContent.slice(-40)})"
+ }
+]

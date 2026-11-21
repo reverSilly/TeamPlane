@@ -1,0 +1,43 @@
+[
+  {
+    "label": "url",
+    "expr": "location.search + ' | ' + location.href"
+  },
+  {
+    "label": "title",
+    "expr": "document.querySelector('#project-title')?.textContent.trim()"
+  },
+  {
+    "label": "leaderPanelVisible",
+    "expr": "!document.querySelector('.dock-copilot[data-copilot=leader]').classList.contains('is-hidden')"
+  },
+  {
+    "label": "memoryHintBefore",
+    "expr": "document.querySelector('#leader-copilot-memory')?.textContent"
+  },
+  {
+    "label": "clickChip",
+    "expr": "(()=>{const c=document.querySelector('[data-chat-skill=\"weekly-report\"]'); c.click(); return document.querySelector('#leader-copilot-input').value;})()"
+  },
+  {
+    "label": "submit",
+    "expr": "(()=>{document.querySelector('#leader-copilot-form').requestSubmit(); return 'sent';})()",
+    "wait": 30000
+  },
+  {
+    "label": "liveText",
+    "expr": "document.querySelector('.chat-live .live-text')?.textContent.slice(0,400)"
+  },
+  {
+    "label": "liveTools",
+    "expr": "[...document.querySelectorAll('.chat-live .live-tools li')].map(li=>li.textContent.slice(0,160))"
+  },
+  {
+    "label": "liveLinks",
+    "expr": "[...document.querySelectorAll('.chat-live .live-tools a')].map(a=>a.getAttribute('href'))"
+  },
+  {
+    "label": "memoryHintAfter",
+    "expr": "document.querySelector('#leader-copilot-memory')?.textContent"
+  }
+]

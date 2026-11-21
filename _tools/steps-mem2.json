@@ -1,0 +1,31 @@
+[
+  {
+    "label": "url",
+    "expr": "location.href"
+  },
+  {
+    "label": "clickChip",
+    "expr": "(()=>{const c=document.querySelector('[data-chat-skill=\"weekly-report\"]'); c.click(); return document.querySelector('#leader-copilot-input').value;})()"
+  },
+  {
+    "label": "submit",
+    "expr": "(()=>{document.querySelector('#leader-copilot-form').requestSubmit(); return 'sent';})()",
+    "wait": 95000
+  },
+  {
+    "label": "liveText",
+    "expr": "document.querySelector('.chat-live .live-text, .chat-turn:last-child .chat-answer p')?.textContent.slice(0,500)"
+  },
+  {
+    "label": "liveTools",
+    "expr": "[...document.querySelectorAll('.chat-live .live-tools li')].map(li=>li.textContent.slice(0,120))"
+  },
+  {
+    "label": "liveLinks",
+    "expr": "[...document.querySelectorAll('.chat-live .live-tools a')].map(a=>a.getAttribute('href'))"
+  },
+  {
+    "label": "memoryHint",
+    "expr": "document.querySelector('#leader-copilot-memory')?.textContent"
+  }
+]

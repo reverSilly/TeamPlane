@@ -1,0 +1,14 @@
+[
+  {
+    "label": "historyLinks",
+    "expr": "[...document.querySelectorAll('.chat-turn a.tool-link')].map(a=>a.getAttribute('href'))"
+  },
+  {
+    "label": "lastTurnHasLink",
+    "expr": "!!document.querySelector('.chat-turn:last-child a.tool-link')"
+  },
+  {
+    "label": "downloadFetch",
+    "expr": "fetch(document.querySelector('.chat-turn:last-child a.tool-link').getAttribute('href')).then(r=>r.status+' '+r.headers.get('content-length'))"
+  }
+]

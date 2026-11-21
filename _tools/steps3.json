@@ -1,0 +1,15 @@
+[
+ {
+  "label": "boot",
+  "expr": "JSON.stringify({turns:chatUI.turns.length})"
+ },
+ {
+  "label": "send2",
+  "expr": "(()=>{const i=document.querySelector('#leader-copilot-input'); i.value='我刚才说的暗号是什么？只回答暗号本身。'; document.querySelector('#leader-copilot-form').requestSubmit(); return 'submitted';})()",
+  "wait": 25000
+ },
+ {
+  "label": "after",
+  "expr": "JSON.stringify({turns:chatUI.turns.length, out:document.querySelector('#leader-copilot-output').textContent.slice(-120)})"
+ }
+]
