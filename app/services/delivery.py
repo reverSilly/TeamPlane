@@ -11,8 +11,9 @@ from app.utils import iso, safe_filename
 
 
 class DeliveryService:
-    def __init__(self, repository: Repository):
+    def __init__(self, repository: Repository, artifact_dir: Path):
         self.repo = repository
+        self.artifact_dir = Path(artifact_dir).resolve()
 
     def build(self, project_id: str) -> tuple[bytes, str]:
         project = self.repo.require_project(project_id)
@@ -41,22 +42,48 @@ class DeliveryService:
             archive.writestr("manifest.json", json.dumps(project.get("manifest"), ensure_ascii=False, indent=2))
             archive.writestr("evidence.json", json.dumps(evidence_export, ensure_ascii=False, indent=2))
             archive.writestr("report.md", report)
+            files = []
+            archived_artifacts = set()
+            approved = self.repo._all(
+                """SELECT d.*, s.artifact_id, a.version FROM deliverables d
+                   LEFT JOIN submission_links s ON s.deliverable_id=d.id
+                   LEFT JOIN artifacts a ON a.id=s.artifact_id
+                   WHERE d.project_id=? AND d.status='approved' ORDER BY d.created_at,d.id""",
+                (project_id,),
+            )
+
+            def add_file(row, folder, status, task_key, version, author, approved_file=False):
+                filename = safe_filename(row["filename"])
+                entry = f"{folder}/{row['id']}/{filename}"
+                path = Path(row["content_path"]).resolve() if row.get("content_path") else None
+                available = bool(path and path.is_relative_to(self.artifact_dir) and path.is_file())
+                if available:
+                    archive.write(path, arcname=entry)
+                elif approved_file and not row.get("external_uri"):
+                    raise ValueError(f"交付包缺少已验收文件「{filename}」，请恢复文件再导出")
+                files.append({
+                    "filename": filename, "task": task_key, "version": version, "status": status,
+                    "author": author, "path": entry if available else None,
+                    "external_uri": row.get("external_uri"),
+                })
+
+            task_keys = {task["id"]: task["manifest_key"] for task in tasks}
+            for row in approved:
+                add_file(row, "已验收成果", "approved", task_keys.get(row["task_id"]),
+                         row["version"], row.get("origin_member_name") or row["submitted_by_name"], True)
+                if row["artifact_id"]:
+                    archived_artifacts.add(row["artifact_id"])
             for task in tasks:
                 artifact = self.repo.latest_artifact(task["id"])
-                if not artifact or not artifact.get("content_path"):
+                if not artifact or artifact["id"] in archived_artifacts:
                     continue
-                path = Path(artifact["content_path"])
-                if path.exists():
-                    archive.write(
-                        path,
-                        arcname=f"artifacts/{task['manifest_key'] or task['id']}/{safe_filename(artifact['filename'])}",
-                    )
-            archive.writestr(
-                "README.txt",
-                "TeamPlane delivery package\n"
-                "Evidence states describe what was observed, not a person's effort.\n"
-                f"Generated at {iso()}\n",
-            )
+                accepted = task["status"] == "accepted"
+                add_file(artifact, "已验收成果" if accepted else "过程证据", task["status"],
+                         task["manifest_key"], artifact["version"],
+                         members.get(artifact["member_id"], {}).get("name"), accepted)
+            archive.writestr("文件清单.json", json.dumps(files, ensure_ascii=False, indent=2))
+            archive.writestr("README.txt", "已验收成果包含正式入库的文件和已验收任务的作品。\n"
+                             "过程证据保留其余任务的最近提交。文件清单记录文件位置、任务、版本及状态。\n")
         safe_title = "".join(char if char.isalnum() else "_" for char in project["title"])[:60]
         return buffer.getvalue(), f"{safe_title or 'teamplane'}_delivery.zip"
 

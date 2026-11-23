@@ -12,6 +12,7 @@ from app.schemas import (
     LeaderChange,
     MemberCreate,
     ProjectCreate,
+    ProjectEdit,
     ReplanDecision,
 )
 from app.services.leadership import transfer_leader
@@ -97,6 +98,28 @@ def create_project(body: ProjectCreate, request: Request) -> dict[str, Any]:
     return {**project, "leader": leader}
 
 
+@router.patch("/projects/{project_id}")
+def edit_project(project_id: str, body: ProjectEdit, request: Request) -> dict[str, Any]:
+    repo = ctx(request).repo
+    member = repo.require_member(body.member_id)
+    if member["project_id"] != project_id or member["role"] != "leader":
+        raise PermissionError("请使用本项目的组长身份编辑")
+    title, brief, course = body.title.strip(), body.brief.strip(), body.course.strip()
+    if not title or len(brief) < 8:
+        raise ValueError("请填写项目名称和至少八个字的项目说明")
+    with repo.database.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        before = conn.execute("SELECT title FROM projects WHERE id=?", (project_id,)).fetchone()
+        conn.execute("""UPDATE plan_proposals SET title=?, updated_at=?
+                        WHERE project_id=? AND status='draft' AND title=?""",
+                     (f"{title} · 计划草案", iso(), project_id, f"{before['title']} · 计划草案"))
+        conn.execute("""UPDATE projects SET title=?, brief=?, course=?, updated_at=?,
+            manifest_json=CASE WHEN json_valid(manifest_json) AND json_type(manifest_json)='object'
+            THEN json_set(manifest_json,'$.title',?,'$.course',?) ELSE manifest_json END WHERE id=?""",
+            (title, brief, course, iso(), title, course, project_id))
+    return repo.require_project(project_id)
+
+
 @router.post("/projects/{project_id}/leader")
 def change_leader(project_id: str, body: LeaderChange, request: Request) -> dict[str, Any]:
     """创建者默认是组长，之后可以在这里换人（旧组长降为成员）。"""
@@ -151,7 +174,10 @@ def list_members(project_id: str, request: Request) -> list[dict[str, Any]]:
 def add_member(project_id: str, body: MemberCreate, request: Request) -> dict[str, Any]:
     context = ctx(request)
     context.repo.require_project(project_id)
-    member = context.repo.add_member(project_id=project_id, **body.model_dump())
+    name = body.name.strip()
+    if not name:
+        raise ValueError("请填写组员姓名")
+    member = context.repo.add_member(project_id=project_id, **{**body.model_dump(), "name": name})
     context.repo.add_event(
         project_id=project_id,
         event_type="member.joined",

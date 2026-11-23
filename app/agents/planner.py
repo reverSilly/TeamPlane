@@ -265,15 +265,15 @@ class AssignmentPlanner:
     # ----------------------------------------------------------------- approve
     def approve(self, project_id: str) -> list[dict[str, Any]]:
         tasks = self.repo.list_tasks(project_id)
-        missing = [task["title"] for task in tasks if not task.get("proposed_owner_id")]
+        missing = [task["title"] for task in tasks if not (task.get("proposed_owner_id") or task.get("owner_id"))]
         if missing:
-            raise ValueError(f"tasks without proposed owner: {missing}")
+            raise ValueError("请先为以下任务选择负责人：" + "、".join(missing))
         approved = []
         for task in tasks:
             task = self.repo.update_task(
                 task["id"],
-                owner_id=task["proposed_owner_id"],
-                status=TaskStatus.ASSIGNED.value,
+                owner_id=task.get("proposed_owner_id") or task["owner_id"],
+                status=TaskStatus.ASSIGNED.value if task["status"] == TaskStatus.PROPOSED.value else task["status"],
             )
             approved.append(
                 {

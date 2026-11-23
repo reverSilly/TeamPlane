@@ -144,7 +144,7 @@ def runtime_info(request: Request) -> dict[str, Any]:
     context = ctx(request)
     settings = context.settings
     return {
-        "version": "0.8.0",
+        "version": settings.version,
         "llm": {
             "enabled": bool(context.llm.enabled),
             "model": context.llm.model_name,

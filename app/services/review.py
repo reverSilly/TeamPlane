@@ -91,6 +91,10 @@ def manual(repo, task_id, action):
                                              (task["project_id"],))]
         if action.reviewer_id and action.reviewer_id not in leaders:
             raise PermissionError("请使用本项目组长身份")
+        artifact = latest_file(conn, task_id)
+        artifact_id = artifact["id"] if artifact else None
+        if action.expected_artifact_id and action.expected_artifact_id != artifact_id:
+            raise ValueError("作品已有新版本，请刷新后重新审读")
         if action.expected_updated_at and action.expected_updated_at != task["updated_at"]:
             raise ValueError("任务或作品版本已更新，请刷新后重新审读")
         actor = "human:" + (action.reviewer_id or "leader")
@@ -121,4 +125,4 @@ def manual(repo, task_id, action):
         )
         log(conn, task["project_id"], actor, "audit.manual",
             {"task_id": task_id, "actions": actions, "note": action.progress_summary.strip()})
-        return {"task": task_row(conn, task_id), "actions_taken": actions}
+        return {"task": task_row(conn, task_id), "actions_taken": actions, "artifact_id": artifact_id}

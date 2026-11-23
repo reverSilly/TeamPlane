@@ -17,10 +17,12 @@ def ctx(request: Request):
     return request.app.state.ctx
 
 
-def _settle_submission(context, task_id: str, decision: str, note: str = ""):
+def _settle_submission(context, task_id: str, decision: str, artifact_id: str | None, note: str = ""):
     """验收通过后把作品整理进成果库；归档失败不能把验收本身也回滚。"""
+    if not artifact_id:
+        return None
     try:
-        return context.submissions.on_review(task_id, decision, note=note)
+        return context.submissions.on_review(task_id, decision, artifact_id=artifact_id, note=note)
     except Exception as exc:  # noqa: BLE001 - the human decision already stands
         task = context.repo.require_task(task_id)
         context.repo.add_event(
@@ -98,9 +100,10 @@ def update_blocker(task_id: str, request_id: str, body: AssistanceUpdate, reques
 @router.post("/tasks/{task_id}/accept")
 def accept_task(task_id: str, request: Request) -> dict[str, Any]:
     context = ctx(request)
-    task = context.artifacts.accept(task_id=task_id)
+    result = manual(context.repo, task_id, ManualAuditAction(new_status="accepted"))
+    task = result["task"]
     # 验收通过 = 作品可以离开草稿库，由 Agent 整理成成果库条目。
-    _settle_submission(context, task_id, "accept", note="组长已验收通过")
+    _settle_submission(context, task_id, "accept", result["artifact_id"], note="组长已验收通过")
     # A human gate closes the task: Layer 2 still has to push the new snapshot down.
     context.reconciler.propagate_node_hook(task["project_id"], task_id, "组长已验收通过")
     return task
@@ -112,10 +115,11 @@ def review_task(
 ) -> dict[str, Any]:
     """The gate that actually closes a task: a person reads the report and decides."""
     decision = ManualAuditAction(new_status="needs_revision" if body.decision == "revise" else "accepted",
-                                 progress_summary=body.note, expected_updated_at=body.expected_updated_at)
+                                 progress_summary=body.note, expected_updated_at=body.expected_updated_at,
+                                 expected_artifact_id=body.expected_artifact_id)
     context = ctx(request)
     result = manual(context.repo, task_id, decision)
-    settled = _settle_submission(context, task_id, body.decision, note=body.note)
+    settled = _settle_submission(context, task_id, body.decision, result["artifact_id"], note=body.note)
     context.reconciler.propagate_node_hook(result["task"]["project_id"], task_id, body.note)
     return {"decision": body.decision, "task": result["task"], "submission": settled}
 
@@ -132,9 +136,9 @@ def manual_audit(task_id: str, body: ManualAuditAction, request: Request):
     # 审读台也能直接把状态改成 accepted / needs_revision，归档动作必须跟上，
     # 否则从弹窗里点通过不会触发成果库，和任务卡上的「确认通过」行为不一致。
     if body.new_status == "accepted":
-        _settle_submission(context, task_id, "accept", note=body.progress_summary or "")
+        _settle_submission(context, task_id, "accept", result["artifact_id"], note=body.progress_summary or "")
     elif body.new_status == "needs_revision":
-        _settle_submission(context, task_id, "revise", note=body.progress_summary or "")
+        _settle_submission(context, task_id, "revise", result["artifact_id"], note=body.progress_summary or "")
     return result
 
 
