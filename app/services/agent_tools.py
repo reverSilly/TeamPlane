@@ -51,7 +51,7 @@ TOOL_GUIDE = (
     " attach_upload_to_community（转存他刚上传的附件）。存成果时成员提交会先等组长确认，不要回答成已入库。\n"
     "11. 用户只想新增 / 修改 / 删除计划里的一条任务时，用 add_plan_task、update_plan_task、"
     "drop_plan_task（只有组长能改，直接写任务板）；要整份重排才用 propose_plan 出待审批草稿。"
-    "不要因为原计划已有成果就用整份重排去覆盖它。\n"
+    "多个计划操作逐项核对工具结果。若编号冲突，先 list_tasks 核实现有编号与负责人，再说明哪项成功或失败。已有成果时无法发布整份替换计划。\n"
     "12. 用户要改公共空间里的文字资料时，先 read_community_file 读到原文，改完用 "
     "update_community_doc(doc_id, content) 写回；只能改参考资料，成果与草稿不要直接覆盖。\n"
     "13. 用户要把技能产物放进公共空间时，先 list_skill_outputs 找到 output_id，再用 "
@@ -94,7 +94,7 @@ class Toolbox:
     """One actor's set of tools, bound to a project and a member identity."""
 
     def __init__(self, repo, *, project: str, actor: str | None, role: str = "leader",
-                 journal: list[dict[str, Any]] | None = None, record: bool = True,
+                 journal: list[dict[str, Any]] | None = None, record: bool = True, run_id: str | None = None,
                  skills=None, mcp=None, plans=None, llm=None, community=None, uploads=None,
                  ledger=None, transfers=None, submissions=None):
         self.repo = repo
@@ -113,8 +113,8 @@ class Toolbox:
         self.actor = actor
         self.role = role
         self.journal = journal if journal is not None else []
-        # The streaming path journals tool results frame by frame; recording here
-        # as well would double-count the same call in the audit trail.
+        # Bind the real tool outcome to its originating streamed run.
+        self.run_id = run_id
         self.record = record
 
     # ------------------------------------------------------------- internals
@@ -125,7 +125,7 @@ class Toolbox:
         record = result if isinstance(result, (str, int, float, bool, type(None))) else str(result)[:400]
         try:
             self.repo.add_tool_invocation(
-                project_id=self.project, tool_name=name, args=args, result={"preview": record}, ok=ok
+                project_id=self.project, tool_name=name, args=args, result={"preview": record}, ok=ok, run_id=self.run_id
             )
         except Exception:  # pragma: no cover - audit must never break a tool
             pass
@@ -449,7 +449,9 @@ class Toolbox:
         except Exception as exc:  # noqa: BLE001 - a listing must not kill the answer
             return self._fail("list_mcp_tools", {}, f"读取 MCP 服务失败：{exc}")
         if not rows:
-            return "当前没有启用的 MCP 服务。用户可以在工作台「MCP」页签里添加，交大应用在「交大」页签里一键接入。"
+            message = "当前没有启用的 MCP 服务。用户可以在工作台「MCP」页签里添加，交大应用在「交大」页签里一键接入。"
+            self._log("list_mcp_tools", {}, message, True)
+            return message
         lines = []
         for row in rows:
             tools = row.get("tools") or []
@@ -650,7 +652,9 @@ class Toolbox:
             return self._fail("list_my_uploads", args, "附件服务没有接上。")
         rows = self.uploads.list(self.project, owner_id=self.actor, limit=limit)
         if not rows:
-            return "这个项目里还没有你传给对话的文件。"
+            message = "这个项目里还没有你传给对话的文件。"
+            self._log("list_my_uploads", {}, message, True)
+            return message
         lines = [
             "- %s · %s（%d 字，%s）" % (
                 row["id"], row["filename"], row["char_count"], (row.get("created_at") or "")[:16]
@@ -1394,10 +1398,8 @@ class Toolbox:
         def call(*args, **kwargs):
             used["count"] += 1
             if used["count"] > MAX_READ_CALLS:
-                return (
-                    "已经查过 %d 次，请立刻基于已知事实给出结论，不要再调用工具。"
-                    % MAX_READ_CALLS
-                )
+                message = f"已经查过 {MAX_READ_CALLS} 次，请根据已查到的事实作答。"
+                return self._fail(tool.__name__, kwargs, message)
             return tool(*args, **kwargs)
 
         return call
@@ -1453,23 +1455,23 @@ READ_TOOL_NAMES = (
 )
 
 
-def build_read_tools(repo, *, project: str) -> list:
+def build_read_tools(repo, *, project: str, run_id: str | None = None) -> list:
     """Read-only tools for agents that judge but must not act.
 
     Same toolbox, no identity: these agents describe the board, they never
     speak as a member or move a task.
     """
-    return Toolbox(repo, project=project, actor=None, role="agent").read_tools()
+    return Toolbox(repo, project=project, actor=None, role="agent", run_id=run_id).read_tools()
 
 
 def build_copilot_tools(repo, *, project: str, actor: str | None, role: str = "leader",
                         journal: list[dict[str, Any]] | None = None,
-                        record: bool = True, skills=None, mcp=None, plans=None,
+                        record: bool = True, run_id: str | None = None, skills=None, mcp=None, plans=None,
                         llm=None, community=None, uploads=None, ledger=None,
                         transfers=None, submissions=None) -> list:
     """Tools for the leader/member copilot, bound to one conversation."""
     return Toolbox(
-        repo, project=project, actor=actor, role=role, journal=journal, record=record,
+        repo, project=project, actor=actor, role=role, journal=journal, record=record, run_id=run_id,
         skills=skills, mcp=mcp, plans=plans, llm=llm, community=community, uploads=uploads,
         ledger=ledger, transfers=transfers, submissions=submissions,
     ).tools()
