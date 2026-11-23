@@ -297,6 +297,7 @@ class CommunityService:
         title: str = "",
         task_id: str = "",
         origin_member_id: str = "",
+        connection=None,
     ) -> dict[str, Any]:
         member = self._member(project_id, member_id)
         origin = self._member(project_id, origin_member_id) if origin_member_id else member
@@ -336,7 +337,8 @@ class CommunityService:
             "review_note": "组长提交，直接入库" if is_leader else "",
             "created_at": iso(),
         }
-        self.repo._write(
+        write = connection.execute if connection is not None else self.repo._write
+        write(
             """INSERT INTO deliverables
                (id,project_id,task_id,title,filename,content_path,size_bytes,char_count,
                 submitted_by,submitted_by_name,origin_member_id,origin_member_name,
@@ -367,7 +369,7 @@ class CommunityService:
                 row["created_at"],
             ),
         )
-        return self._deliverable(row["id"])
+        return row if connection is not None else self._deliverable(row["id"])
 
     def _deliverable(self, deliverable_id: str) -> dict[str, Any]:
         row = self.repo._one("SELECT * FROM deliverables WHERE id=?", (deliverable_id,))

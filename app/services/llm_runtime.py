@@ -417,6 +417,7 @@ def _normalize_event(event: Any, show_thinking: bool) -> list[StreamEvent]:
                 "tool_result",
                 name=str(getattr(part, "tool_name", "") or ""),
                 text=_short(getattr(part, "content", "")),
+                data={"retry": type(part).__name__ == "RetryPromptPart"},
             )
         ]
     if name == "FunctionToolCallEvent":

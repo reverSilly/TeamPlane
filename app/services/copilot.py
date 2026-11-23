@@ -429,6 +429,7 @@ class CopilotService:
         role: str = "leader",
         journal: list[dict[str, Any]] | None = None,
         record: bool = True,
+        run_id: str | None = None,
     ) -> list:
         """The tools this conversation may call, bound to its actor."""
         return build_copilot_tools(
@@ -437,7 +438,7 @@ class CopilotService:
             actor=owner,
             role=role,
             journal=journal,
-            record=record,
+            record=record, run_id=run_id,
             skills=self.skills,
             mcp=self.mcp,
             plans=self.plans,
