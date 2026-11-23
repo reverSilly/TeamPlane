@@ -233,3 +233,14 @@ def test_copilot_propose_plan_tool_only_writes_a_draft(blank_client):
     assert len(drafts) == 1
     assert 3 <= len(drafts[0]["payload"]["tasks"]) <= 7
     assert blank_client.get(f"/api/projects/{project['id']}/dashboard").json()["tasks"] == []
+
+
+def test_plan_source_distinguishes_model_and_invalid_model_output(blank_client, monkeypatch):
+    project = new_project(blank_client)
+    service = blank_client.app_context.proposals
+    url = f"/api/projects/{project['id']}/plan/analyze"
+    for output, source in [({"tasks": [{"title": "制作科普展板"}]}, "agent"), ({"tasks": []}, "template")]:
+        monkeypatch.setattr(service, "_ask_llm", lambda *args: output)
+        draft = blank_client.post(url, json={}).json()
+        assert draft["source"] == source
+        assert draft["payload"]["tasks"]

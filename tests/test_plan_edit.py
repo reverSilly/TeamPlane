@@ -177,3 +177,79 @@ def test_a_task_due_on_the_deadline_day_is_allowed(blank_client):
     assert response.status_code == 200, response.text
     assert response.json()["task"]["due_at"].startswith("2030-02-01")
 
+
+
+def test_parallel_agent_edits_on_seed_project(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app.services.agent_tools import Toolbox
+
+    repo = client.app.state.ctx.repo
+    project = repo.list_projects()[0]["id"]
+    leader = next(m for m in repo.list_members(project) if m["role"] == "leader")
+    barrier = Barrier(5)
+
+    def run(action):
+        box = Toolbox(repo, project=project, actor=leader["id"], role="leader")
+        barrier.wait(timeout=10)
+        if action == "改派":
+            return box.update_plan_task("T2", owner="李思")
+        return box.add_plan_task(action)
+
+    titles = ["新增计划", "整合报告", "制作演示文稿", "彩排验收"]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(run, ["改派", *titles]))
+    assert results[0].startswith("已更新任务")
+    assert all(result.startswith("已加进任务板") for result in results[1:])
+    board = repo.list_tasks(project)
+    assert len({t["manifest_key"] for t in board}) == len(board) == 8
+    assert {t["manifest_key"] for t in board} == {t["id"] for t in repo.require_project(project)["manifest"]["tasks"]}
+    t2 = next(t for t in board if t["manifest_key"] == "T2")
+    assert repo.require_member(t2["owner_id"])["name"] == "李思"
+    assert repo.latest_artifact(t2["id"])
+
+
+def test_plan_edit_failure_rolls_back_task_manifest_and_event(blank_client, monkeypatch):
+    from app.services.plan_editor import PlanEditor
+
+    client = blank_client
+    project = new_project(client)
+    repo = client.app_context.repo
+    leader = project["leader"]["id"]
+    url = f"/api/projects/{project['id']}/tasks"
+    task = add(client, project, leader, title="调查问卷").json()["task"]
+    original = repo.require_project(project["id"])["manifest"]
+    seq = repo.latest_event_seq(project["id"])
+
+    def fail(*args, **kwargs):
+        raise ValueError("验证失败")
+
+    monkeypatch.setattr(PlanEditor, "_manifest", fail)
+    assert client.post(url, json={"member_id": leader, "title": "新任务"}).status_code == 400
+    assert client.patch(f"/api/tasks/{task['id']}/plan", json={"member_id": leader, "title": "已改"}).status_code == 400
+    assert client.delete(f"/api/tasks/{task['id']}/plan", params={"member_id": leader}).status_code == 400
+    assert repo.list_tasks(project["id"]) == [task]
+    assert repo.require_project(project["id"])["manifest"] == original
+    assert repo.latest_event_seq(project["id"]) == seq
+
+
+def test_upgrade_repairs_duplicates_and_clears_empty_task_review_flag(blank_client):
+    from app.services.plan_editor import PlanEditor, upgrade_task_keys
+
+    project = new_project(blank_client)
+    pid, lead = project["id"], project["leader"]["id"]
+    repo = blank_client.app_context.repo
+    editor = PlanEditor(repo)
+    a = editor.add(pid, lead, {"title": "调查问卷"})
+    changed = editor.update(a["id"], lead, {"acceptance_checks": ["覆盖所有变量"]})
+    assert not changed["projection_stale"]
+    repo._write("DROP INDEX idx_tasks_project_key")
+    extra = repo.create_task(project_id=pid, manifest_key=a["manifest_key"], title="重复编号的任务")
+    repo.update_task(extra["id"], projection_stale=1)
+    for _ in range(2):
+        upgrade_task_keys(repo)
+    assert repo.require_task(a["id"])["manifest_key"] == a["manifest_key"]
+    assert repo.require_task(extra["id"])["manifest_key"] != a["manifest_key"]
+    assert not repo.require_task(extra["id"])["projection_stale"]
+    assert len(repo.require_project(pid)["manifest"]["tasks"]) == 2
+    assert len([e for e in repo.list_events(pid) if e["type"] == "plan.task_renumbered"]) == 1

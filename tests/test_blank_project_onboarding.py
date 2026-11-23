@@ -123,3 +123,32 @@ def test_runtime_names_the_gateway(blank_client):
     assert info["llm"]["gateway"] in {"sjtu", "custom"}
     fallback = info["llm"]["fallback"]
     assert fallback is None or {"model", "base_url"} <= set(fallback)
+
+
+def test_blank_project_rename_then_assign_to_named_members(blank_client):
+    client = blank_client
+    project = create(client, owner_name="林同学")
+    url = f"/api/projects/{project['id']}"
+    members = []
+    for name in ("周同学", "唐同学"):
+        result = client.post(url + "/members", json={"name": name, "skills": ["写作"], "available_hours": 6})
+        assert result.status_code == 200
+        members.append(result.json()["id"])
+    draft = client.post(url + "/plan/analyze", json={}).json()
+    assert draft["source"] == "template"
+    new_info = {"title": "校园科普展", "course": "竞赛", "brief": "面向校园新生举办科普展览。"}
+    assert client.patch(url, json={**new_info, "member_id": members[0]}).status_code == 403
+    assert client.patch(url, json={**new_info, "member_id": project["leader"]["id"]}).status_code == 200
+    assert client.get(url + "/proposals?status=draft").json()[0]["title"].startswith(new_info["title"])
+    result = client.post(f"/api/proposals/{draft['id']}/publish")
+    assert result.status_code == 200
+    assert result.json()["manifest"]["title"] == new_info["title"]
+    assert client.post(url + "/assign").status_code == 200
+    tasks = result.json()["tasks"]
+    for index, task in enumerate(tasks):
+        owner = members[index % 2]
+        assert client.patch(url + "/assignments/" + task["id"], json={"owner_id": owner}).status_code == 200
+    assert client.post(url + "/approve-assignments").status_code == 200
+    for index, member in enumerate(members):
+        workspace = client.get(url + f"/members/{member}/workspace").json()
+        assert {t["id"] for t in workspace["tasks"]} == {t["id"] for t in tasks[index::2]}

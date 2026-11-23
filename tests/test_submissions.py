@@ -240,3 +240,50 @@ def test_deliverable_keeps_every_draft_author_after_leader_archives_it(blank_cli
     ).json()
     card = next(item for item in overview["deliverables"] if item["id"] == deliverable["id"])
     assert card["author_names"] == "王博、李思"
+
+
+def test_two_revisions_pending_queue_and_exported_bytes(blank_client, tmp_path):
+    import io
+    import shutil
+    import zipfile
+    from app.services.artifact_paths import reconnect
+    from app.services.delivery import DeliveryService
+
+    client = blank_client
+    project, leader, member, task = setup_task(client)
+    ctx = client.app_context
+    first, second = [
+        upload_artifact(client, task["id"], member["id"], "same.md", content).json()["artifact"]
+        for content in (b"first draft", b"verified revision")
+    ]
+    assert [s["artifact_id"] for s in ctx.repo.pending_submissions(project["id"])] == [second["id"]]
+    review = f"/api/tasks/{task['id']}/review"
+    stale = client.post(review, json={"decision": "accept", "note": "old", "expected_artifact_id": first["id"]})
+    assert stale.status_code == 400
+    for _ in range(2):
+        response = client.post(review, json={"decision": "accept", "note": "ok", "expected_artifact_id": second["id"]})
+        assert response.status_code == 200, response.text
+    assert ctx.repo.pending_submissions(project["id"]) == []
+    links = ctx.repo._all("SELECT status FROM submission_links WHERE task_id=?", (task["id"],))
+    assert sorted(link["status"] for link in links) == ["approved", "superseded"]
+    assert len(ctx.repo._all("SELECT id FROM deliverables WHERE task_id=?", (task["id"],))) == 1
+    ctx.community.submit_deliverable(project["id"], leader["id"], filename="same.md", raw=b"signed appendix")
+    other = PlanEditor(ctx.repo).add(project["id"], leader["id"], {"title": "过程", "owner_id": member["id"]})
+    upload_artifact(client, other["id"], member["id"], "same.md", b"pending evidence")
+
+    def verify(archive_bytes):
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            files = json.loads(archive.read("文件清单.json"))
+            approved = {archive.read(f["path"]) for f in files if f["path"].startswith("已验收成果/")}
+            pending = {archive.read(f["path"]) for f in files if f["path"].startswith("过程证据/")}
+            assert approved == {b"verified revision", b"signed appendix"}
+            assert pending == {b"pending evidence"}
+            assert [f["version"] for f in files if archive.read(f["path"]) == b"verified revision"] == [2]
+
+    response = client.get(f"/api/projects/{project['id']}/delivery.zip")
+    assert response.status_code == 200, response.text
+    verify(response.content)
+    moved = tmp_path / "new-location"
+    shutil.move(str(ctx.delivery.artifact_dir), moved)
+    reconnect(ctx.repo, moved)
+    verify(DeliveryService(ctx.repo, moved).build(project["id"])[0])

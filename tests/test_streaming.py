@@ -240,3 +240,25 @@ def test_abandoned_stream_is_closed_as_an_error(tmp_path):
     assert runs[0]["status"] == "error"
     assert runs[0]["error"] == "client_disconnected"
     assert runs[0]["reply"] == ""
+
+def test_real_failed_tool_is_logged_once_with_its_stream(tmp_path):
+    app = _demo(tmp_path, "stream_tool_failure")
+    project = _project_id(app)
+
+    class Runtime:
+        async def stream(self, **kwargs):
+            tool = next(tool for tool in kwargs["tools"] if tool.__name__ == "read_task_context")
+            result = tool("缺席的任务")
+            assert "没有找到" in result
+            yield StreamEvent("tool_result", name="read_task_context", text=result)
+            yield StreamEvent("text", text="请核对任务名称。")
+
+    app.state.ctx.llm._runtime = Runtime()
+    with TestClient(app) as client:
+        frames = _frames(client.post(f"/api/projects/{project}/copilot/stream", json={"message": "查一下任务。"}))
+    assert frames[-1]["type"] == "done"
+    records = app.state.ctx.repo.list_tool_invocations(project)
+    calls = [row for row in records if row["run_id"] == frames[0]["run_id"]]
+    assert len(calls) == 1
+    assert calls[0]["tool_name"] == "read_task_context" and not calls[0]["ok"]
+    assert calls[0]["args"]["task"] == "缺席的任务"
