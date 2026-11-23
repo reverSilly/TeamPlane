@@ -198,6 +198,11 @@ class PlanEditor:
     # --------------------------------------------------------------- 新增任务
     def add(self, project_id: str, member_id: str, payload: dict[str, Any], *,
             actor: str = "human:leader") -> dict[str, Any]:
+        with self.repo.transaction() as repo:
+            return PlanEditor(repo)._add(project_id, member_id, payload, actor=actor)
+
+    def _add(self, project_id: str, member_id: str, payload: dict[str, Any], *,
+            actor: str = "human:leader") -> dict[str, Any]:
         self._leader(project_id, member_id)
         project = self._project(project_id)
         tasks = self.repo.list_tasks(project_id)
@@ -231,6 +236,11 @@ class PlanEditor:
 
     # --------------------------------------------------------------- 修改任务
     def update(self, task_id: str, member_id: str, payload: dict[str, Any], *,
+               actor: str = "human:leader") -> dict[str, Any]:
+        with self.repo.transaction() as repo:
+            return PlanEditor(repo)._update(task_id, member_id, payload, actor=actor)
+
+    def _update(self, task_id: str, member_id: str, payload: dict[str, Any], *,
                actor: str = "human:leader") -> dict[str, Any]:
         task = self.repo.require_task(task_id)
         project_id = task["project_id"]
@@ -275,11 +285,10 @@ class PlanEditor:
                 "evidence_received" if self.repo.latest_artifact(task_id) else "assigned"
             )
         if touched_spec:
-            changes["projection_stale"] = 1
+            changes["projection_stale"] = int(self.repo.latest_artifact(task_id) is not None)
         self.repo.update_task(task_id, **changes)
         if touched_spec:
-            with self.repo.database.connect() as conn:
-                conn.execute("UPDATE tasks SET spec_revision = spec_revision + 1 WHERE id = ?", (task_id,))
+            self.repo._write("UPDATE tasks SET spec_revision = spec_revision + 1 WHERE id = ?", (task_id,))
         self._save(project_id, self._manifest(project, self.repo.list_tasks(project_id)))
         self.repo.add_event(
             project_id=project_id,
@@ -295,6 +304,10 @@ class PlanEditor:
 
     # --------------------------------------------------------------- 删除任务
     def drop(self, task_id: str, member_id: str, *, actor: str = "human:leader") -> dict[str, Any]:
+        with self.repo.transaction() as repo:
+            return PlanEditor(repo)._drop(task_id, member_id, actor=actor)
+
+    def _drop(self, task_id: str, member_id: str, *, actor: str = "human:leader") -> dict[str, Any]:
         task = self.repo.require_task(task_id)
         project_id = task["project_id"]
         self._leader(project_id, member_id)
@@ -310,8 +323,7 @@ class PlanEditor:
             deps = list(item.get("dependencies") or [])
             if key in deps:
                 self.repo.update_task(item["id"], dependencies=[dep for dep in deps if dep != key])
-        with self.repo.database.connect() as conn:
-            conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        self.repo._write("DELETE FROM tasks WHERE id = ?", (task_id,))
         self._save(project_id, self._manifest(project, self.repo.list_tasks(project_id)))
         self.repo.add_event(
             project_id=project_id,
@@ -342,3 +354,32 @@ class PlanEditor:
                 continue
             seen.add(node)
             stack.extend(graph.get(node, []))
+
+def upgrade_task_keys(repository):
+    """Repair v0.8.1 concurrent inserts before enforcing per-project uniqueness."""
+    with repository.transaction() as repo:
+        editor = PlanEditor(repo)
+        duplicates = repo._all("""
+            SELECT project_id, manifest_key FROM tasks WHERE manifest_key != ''
+            GROUP BY project_id, manifest_key HAVING count(*) > 1
+            ORDER BY project_id, manifest_key
+        """)
+        affected = set()
+        for group in duplicates:
+            project_id, original = group["project_id"], group["manifest_key"]
+            rows = repo._all("SELECT id FROM tasks WHERE project_id=? AND manifest_key=? ORDER BY created_at, rowid",
+                             (project_id, original))
+            # Existing dependencies use the key. Keep it on the first task.
+            for row in rows[1:]:
+                key = editor._next_key(repo.list_tasks(project_id))
+                repo._write("UPDATE tasks SET manifest_key=? WHERE id=?", (key, row["id"]))
+                repo.add_event(project_id=project_id, event_type="plan.task_renumbered", actor="system:migration",
+                               payload={"task_id": row["id"], "old_key": original, "key": key})
+            affected.add(project_id)
+        for project_id in affected:
+            project = repo.require_project(project_id)
+            editor._save(project_id, editor._manifest(project, repo.list_tasks(project_id)))
+        repo._write("""CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_project_key
+                       ON tasks(project_id, manifest_key) WHERE manifest_key != ''""")
+        repo._write("""UPDATE tasks SET projection_stale=0 WHERE projection_stale=1
+                       AND NOT EXISTS (SELECT 1 FROM artifacts WHERE task_id=tasks.id)""")

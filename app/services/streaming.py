@@ -108,12 +108,11 @@ class StreamingService:
         prompt, report = self.copilot.build_prompt(prepared)
         # The chat copilot may act, not just advise: when the model can really
         # call tools, hand it the same toolset the blocking endpoint uses. The
-        # streaming path records each call itself when the result frame
-        # arrives, so the toolbox must not record a second time.
+        # toolbox records the actual outcome with the stream run ID.
         use_tools = self.copilot.tools_available()
         system = self.copilot.system_for(role, tools=use_tools)
         tools = (
-            self.copilot.build_tools(project_id, owner, role=role, record=False)
+            (lambda run_id: self.copilot.build_tools(project_id, owner, role=role, run_id=run_id))
             if use_tools
             else None
         )
@@ -128,7 +127,7 @@ class StreamingService:
             request={"message": message, "request_id": request_id, "role": role, "deep": deep},
             show_thinking=show_thinking,
             deep=deep,
-            tools=tools,
+            tool_factory=tools,
         ):
             yield frame
 
@@ -181,7 +180,7 @@ class StreamingService:
             context_report={"budget": budget, "estimated_tokens": estimate_tokens(body)},
             request={"instruction": instruction, "task_id": task["id"]},
             persist=False,
-            tools=build_read_tools(self.dashboard.repo, project=project_id) if use_tools else None,
+            tool_factory=(lambda run_id: build_read_tools(self.dashboard.repo, project=project_id, run_id=run_id)) if use_tools else None,
         ):
             yield frame
 
@@ -323,7 +322,7 @@ class StreamingService:
         show_thinking: bool | None = None,
         deep: bool = False,
         finalizer: Callable[[str], dict[str, Any]] | None = None,
-        tools: list[Any] | None = None,
+        tool_factory: Callable[[str], list[Any]] | None = None,
     ) -> AsyncIterator[str]:
         repo = self.dashboard.repo
         run = repo.create_stream_run(project_id=project_id, owner=owner or "", kind=kind, request=request)
@@ -392,7 +391,7 @@ class StreamingService:
                 system=system,
                 user=prompt,
                 output_type=str,
-                tools=tools or None,
+                tools=tool_factory(run_id) if tool_factory else None,
                 temperature=0.3,
                 request_limit=8,
                 model_name=self.llm.settings.reasoning_model if deep else None,
@@ -414,13 +413,10 @@ class StreamingService:
                     yield frame({"type": "tool_call", "name": event.name, "args": event.args})
                 elif kind_name == "tool_result":
                     yield frame({"type": "tool_result", "name": event.name, "preview": event.text})
-                    repo.add_tool_invocation(
-                        project_id=project_id,
-                        tool_name=event.name or "tool",
-                        result={"preview": event.text},
-                        ok=True,
-                        run_id=run_id,
-                    )
+                    if (event.data or {}).get("retry"):
+                        repo.add_tool_invocation(project_id=project_id, run_id=run_id,
+                                                 tool_name=event.name or "tool",
+                                                 result={"preview": event.text}, ok=False)
                 elif kind_name == "tool_args":
                     if event.args:
                         yield frame({"type": "tool_args", "delta": event.args})

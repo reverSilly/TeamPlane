@@ -162,17 +162,18 @@ class SubmissionService:
         task_id: str,
         decision: str,
         *,
+        artifact_id: str | None = None,
         reviewer_id: str | None = None,
         note: str = "",
     ) -> dict[str, Any] | None:
         if decision == "accept":
-            return self.promote(task_id, reviewer_id=reviewer_id, note=note)
+            return self.promote(task_id, artifact_id=artifact_id, reviewer_id=reviewer_id, note=note)
         if decision == "revise":
-            link = self._latest_submitted(task_id)
+            link = self._latest_submitted(task_id, artifact_id)
             if not link:
                 return None
             self.repo._write(
-                "UPDATE submission_links SET status='revision_requested' WHERE id=?",
+                "UPDATE submission_links SET status='revision_requested' WHERE id=? AND status='submitted'",
                 (link["id"],),
             )
             return {"submission": {**link, "status": "revision_requested"}, "deliverable": None}
@@ -182,10 +183,11 @@ class SubmissionService:
         self,
         task_id: str,
         *,
+        artifact_id: str | None = None,
         reviewer_id: str | None = None,
         note: str = "",
     ) -> dict[str, Any] | None:
-        link = self._latest_submitted(task_id)
+        link = self._latest_submitted(task_id, artifact_id)
         if not link:
             return None
         artifact = self.repo.require_artifact(link["artifact_id"])
@@ -193,37 +195,49 @@ class SubmissionService:
         project_id = task["project_id"]
         leader = self._reviewer(project_id, reviewer_id)
         path = Path(artifact["content_path"]) if artifact.get("content_path") else None
-        if path is None or not path.is_file():
+        filename = artifact["filename"]
+        if path and path.is_file():
+            raw = path.read_bytes()
+        elif artifact.get("external_uri"):
+            raw = (artifact["external_uri"] + "\n").encode("utf-8")
+            filename += ".txt"
+        else:
             raise KeyError("作品正文不在本机，无法整理进成果库")
-        raw = path.read_bytes()
         title, summary, checks, model = self._organize(task, artifact, leader, note)
-        deliverable = self.community.submit_deliverable(
-            project_id,
-            leader["id"],
-            filename=artifact["filename"],
-            raw=raw,
-            title=title,
-            task_id=task_id,
-            origin_member_id=link["member_id"],
-        )
-        self.repo._write(
-            "UPDATE deliverables SET ai_state='pass', ai_summary=?, ai_checks_json=?, "
-            "ai_model=?, review_note=?, reviewed_by=?, reviewed_at=? WHERE id=?",
-            (
-                summary,
-                json.dumps(checks, ensure_ascii=False),
-                model,
-                note or f"由 {self._member_name(link['member_id'])} 提交，{leader['name']} 验收通过，Agent 整理入库。",
+        with self.repo.database.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute("SELECT status FROM submission_links WHERE id=?", (link["id"],)).fetchone()
+            if not current or current["status"] != "submitted":
+                return None
+            deliverable = self.community.submit_deliverable(
+                project_id,
                 leader["id"],
-                iso(),
-                deliverable["id"],
-            ),
-        )
-        now = iso()
-        self.repo._write(
-            "UPDATE submission_links SET status='approved', deliverable_id=?, approved_at=? WHERE id=?",
-            (deliverable["id"], now, link["id"]),
-        )
+                filename=filename,
+                connection=conn,
+                raw=raw,
+                title=title,
+                task_id=task_id,
+                origin_member_id=link["member_id"],
+            )
+            conn.execute(
+                "UPDATE deliverables SET ai_state='pass', ai_summary=?, ai_checks_json=?, "
+                "ai_model=?, review_note=?, reviewed_by=?, reviewed_at=? WHERE id=?",
+                (
+                    summary,
+                    json.dumps(checks, ensure_ascii=False),
+                    model,
+                    note or f"由 {self._member_name(link['member_id'])} 提交，{leader['name']} 验收通过，Agent 整理入库。",
+                    leader["id"],
+                    iso(),
+                    deliverable["id"],
+                ),
+            )
+            now = iso()
+            conn.execute(
+                "UPDATE submission_links SET status='approved', deliverable_id=?, approved_at=? WHERE id=?",
+                (deliverable["id"], now, link["id"]),
+            )
+        deliverable = self.community._deliverable(deliverable["id"])
         self.repo.add_event(
             project_id=project_id,
             event_type="submission.promoted",
@@ -267,11 +281,12 @@ class SubmissionService:
         )
 
     # ---------------------------------------------------------------- helper
-    def _latest_submitted(self, task_id: str) -> dict[str, Any] | None:
+    def _latest_submitted(self, task_id: str, artifact_id: str | None) -> dict[str, Any] | None:
         return self.repo._one(
             "SELECT * FROM submission_links WHERE task_id=? AND status='submitted' "
-            "AND deliverable_id='' ORDER BY created_at DESC LIMIT 1",
-            (task_id,),
+            "AND deliverable_id='' AND artifact_id=COALESCE(?, "
+            "(SELECT id FROM artifacts WHERE task_id=? ORDER BY version DESC LIMIT 1))",
+            (task_id, artifact_id, task_id),
         )
 
     def _leaders(self, project_id: str) -> list[dict[str, Any]]:

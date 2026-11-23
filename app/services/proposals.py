@@ -74,9 +74,15 @@ class PlanProposalService:
             if member.get("role") != "observer"
         ]
         deadline = parse_iso(project["deadline"]) or (utcnow() + timedelta(days=14))
-        payload = self._ask_llm(project, members, deadline, instruction) or self._heuristic(
-            project, members, deadline
-        )
+        payload = self._ask_llm(project, members, deadline, instruction)
+        if not payload or not isinstance(payload.get("tasks"), list) or not any(
+            isinstance(item, dict) and str(item.get("title") or "").strip()
+            for item in payload["tasks"]
+        ):
+            payload = self._heuristic(project, members, deadline)
+            source = "template"
+        else:
+            payload["tasks"] = [item for item in payload["tasks"] if isinstance(item, dict)]
         tasks = self._normalize_tasks(payload.get("tasks") or [], deadline)
         summary = str(payload.get("summary") or "").strip() or (
             f"按项目说明拆成 {len(tasks)} 个可验收任务，截止 {deadline:%m-%d}。"
@@ -220,6 +226,9 @@ class PlanProposalService:
             for task in tasks
             if task.get("owner_id")
         }
+        eligible = {m["id"] for m in self.repo.list_members(project_id) if m["role"] != "observer"}
+        if set(owners.values()) - eligible:
+            raise ValueError("草稿包含不属于本组的负责人，请修改草稿后再发布")
         manifest = self._manifest(project, tasks, row.get("summary") or "", deadline)
         self.repo.delete_tasks(project_id)
         for spec in manifest.tasks:
