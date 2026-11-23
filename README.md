@@ -1,8 +1,26 @@
-# TeamPlane v0.8.0 · 双版本合并演示版
+# TeamPlane v0.8.2
 
-v0.8.0 在 v0.7.0 骨架上合并了组员提供的 TeamPlane-main（v0.4.0）的 Agent 层，并补上 Layer 2 执行投影。首次启动会生成“城市骑行数据分析”、四位演示成员、两份初始作品，以及陈可的上游协助请求。
+本版修复多人或 Agent 并行修改计划时的编号冲突。升级时先停止旧版，备份并复制旧目录中的 data 和 .env 到新版目录。首次启动会在副本中修复重复编号，原编号保留给最早创建的任务，其他同号任务分配新编号。按编号设置的依赖仍指向保留原编号的任务，可在任务详情核对。尚无提交的任务不显示复核标记。
 
-> 发布包新增四份文档：`docs/10-release-notes.md`（安装与包内容）、`docs/11-feature-comparison.md`（v0.8.0 vs v0.7.0 功能对照）、`docs/12-test-guide.md`（逐步验收）、`docs/13-security-review.md`（安全边界与隐私清理）。
+用一个新项目就能演示完整的团队协作。组长填写项目说明，添加组员，生成并发布计划，逐项确认负责人。组员在自己的任务下交稿，组长打开待审作品，验收后可以导出交付包。
+
+## Windows · Anaconda 启动
+
+解压到新文件夹，在 Anaconda Prompt 中进入包含 `pyproject.toml` 的目录。已有 `teamplane-v08` 环境可以继续使用。首次安装本版时运行以下命令。
+
+```bat
+conda activate teamplane-v08
+python -m pip install -e ".[dev]"
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+全新电脑先运行 `conda create -n teamplane-v08 python=3.12 pip -y`。打开 http://127.0.0.1:8000 ，在浏览器访问 http://127.0.0.1:8000/healthz 可确认服务已启动。之后在同一环境、同一目录中仅需运行启动命令，按 Ctrl+C 停止。
+
+## 比赛演示
+
+默认首次启动带有「城市骑行数据分析」示例。点左侧「＋ 新建」就能在同一实例建立空项目。要演示从零组队，可取消「创建时生成计划草稿」，填好组员姓名和技能之后再点「生成计划草稿」。离线时草稿卡会标记「规则模板」。接通模型后，按项目说明生成的草稿会标记「Agent 生成」。想在没有示例的空库开场，可在新目录首次启动前运行 `set TEAMPLANE_DEMO_SEED=false`。
+
+按 [功能测试指引](docs/12-test-guide.md) 的「空白项目演示」一节走通组长和成员两端。[发布说明](docs/10-release-notes.md) 列出了修订稿验收和交付包的变化。
 
 ## v0.8.0 相对 v0.7.0 的新增
 
@@ -75,7 +93,7 @@ MCP 增加 whoami、list_my_messages、ack_message。可用 TEAMPLANE_PROJECT_ID
 
 ## 成员协作演示
 
-停止服务，备份 data，把本包 TeamPlane-main 里的文件覆盖到原来运行服务的目录（包含 .env、data 和 pyproject.toml）。保留本机 .env、.venv 及各次数据备份。重新启动，浏览器按 Ctrl+F5。
+此场景使用「城市骑行数据分析」示例。升级步骤见上文「已有项目怎样升级」。
 
 1. 陈可在任务助手中输入“帮我问问王博样例做好了吗？”。王博在共享对话收到带陈可署名的代问，点“回复”即可定向回答。组长和组员都可在共享对话中选择某位成员或全组。页面打开时约每四秒更新，项目检查产生的成员提醒也会送到这里。
 2. 王博在“提交作品”中选择文件及接收人。单个文件最多 16 MiB，支持原文件下载。核对下游接口时，可以另外勾选交接 UTF-8 文本样例（最多 64 KiB）。组长可审阅提交文件。成员可以下载获准查看的原件。
@@ -120,8 +138,8 @@ MCP 增加 whoami、list_my_messages、ack_message。可用 TEAMPLANE_PROJECT_ID
 ## Windows 升级与验证
 
 1. 在运行旧版的 PowerShell 中按 Ctrl+C，备份原项目的 data 文件夹。
-2. 将新版压缩包内 TeamPlane-main 文件夹的内容复制到原来含 pyproject.toml 的目录，允许替换同名源码。保留原目录中的 .env、.venv 和 data。已有 API 配置继续从 .env 读取。
-3. 在原目录运行以下两条命令，再打开 http://127.0.0.1:8000 并按 Ctrl+F5。
+2. 将新版解压到新目录。需要旧数据时，将备份的 data 和 .env 复制到新版含 pyproject.toml 的目录，检查自定义路径是否指向副本。
+3. 使用 venv 的组员在新版目录建立本机环境后运行以下命令；使用 Anaconda 的组员按本文开头启动。打开 http://127.0.0.1:8000 并按 Ctrl+F5。
    
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"

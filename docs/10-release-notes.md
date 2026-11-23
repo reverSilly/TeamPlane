@@ -1,4 +1,14 @@
-# TeamPlane v0.8.0 发布说明
+# TeamPlane v0.8.2 发布说明
+
+## 本次更新
+
+- 项目。空库可直接创建首个项目，从成员端或其他页面新建也会进入新项目的组长工作台。项目名称、课程与说明可编辑。组长可以添加组员、填写技能和每周可用工时。
+- 计划与分工。创建时可选择自动出草稿，也可先组队再生成。页面展示来源和生成状态。发布后可逐项选择负责人，也可先按画像推荐，再调整、确认。每位成员在自己的视图接收分工。
+- 修订稿与导出。新版覆盖旧稿的待审资格，草稿库保留历史版本，过期的审读页面会提示刷新。交付包收录已验收作品和成果库文件，另列过程证据，并附可核对版本的文件清单。
+- 本机运行。命令行和 Docker 的默认入口仅发布到回环地址。流式助手保留实际工具执行结果，工具失败会进入调用记录。
+- 页面布局。首屏集中项目编辑、组员和计划入口。分工区逐项呈现任务与候选人，较窄的屏幕上操作按钮换行。
+
+以下为发布包的安装、既有功能和演示资料。
 
 > 本包用于课程小组本地演示与验收。解压即用源码，首次启动自动生成唯一演示项目。
 > 完整功能对照见 `docs/11-feature-comparison.md`，逐步验收见 `docs/12-test-guide.md`，安全检查见 `docs/13-security-review.md`。
@@ -18,10 +28,10 @@ TeamPlane 是一个“证据驱动”的小组协作控制台：任务是否完�
 ## 2. 包内有什么
 
 ```
-TeamPlane-v0.8.0/
+TeamPlane-v0.8.2/
 ├── app/                 后端与前端静态资源
 ├── mcp_server/          入站 MCP 服务（11 个工具）
-├── tests/               自动化测试（180 个用例）
+├── tests/               自动化测试
 ├── docs/                设计文档 + 本包新增的对照表 / 测试指引 / 安全报告
 ├── examples/            演示用样例（metrics_revised.json 等）
 ├── specs/               Manifest 与证据 schema
@@ -42,7 +52,7 @@ TeamPlane-v0.8.0/
 **macOS / Linux**
 
 ```bash
-cd TeamPlane-v0.8.0
+cd TeamPlane-v0.8.2
 python3.12 -m venv .venv
 ./.venv/bin/pip install -e ".[dev]"
 ./.venv/bin/uvicorn app.main:app --port 8000
@@ -51,7 +61,7 @@ python3.12 -m venv .venv
 **Windows PowerShell**
 
 ```powershell
-cd TeamPlane-v0.8.0
+cd TeamPlane-v0.8.2
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
