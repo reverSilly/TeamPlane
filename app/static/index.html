@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="TeamPlane — 面向人机混合团队的声明式协作控制平面" />
   <title>TeamPlane · 让证据说话，不监视人</title>
-  <link rel="stylesheet" href="/static/styles.css?v=0.8.12" />
+  <link rel="stylesheet" href="/static/styles.css?v=0.8.2-release" />
 </head>
 <body>
   <div class="app-shell">
@@ -30,6 +30,7 @@
           <input id="project-create-course" placeholder="课程 / 场景（可选）" maxlength="40" />
           <label class="rail-date"><span>截止日期</span><input id="project-create-deadline" type="date" /></label>
           <textarea id="project-create-brief" rows="4" placeholder="要交付什么、按什么验收、谁负责哪块（Agent 会照这个拆任务）" required></textarea>
+          <label class="create-option"><input type="checkbox" id="project-autoplan" checked /> 创建时生成计划草稿</label>
           <div class="rail-form-actions">
             <button type="submit" class="button dark tiny">创建项目</button>
             <button type="button" class="button ghost tiny" id="project-create-cancel">取消</button>
@@ -55,7 +56,7 @@
       <div class="rail-foot">
         <button class="rail-link" id="rail-profile" type="button">个人画像</button>
         <button class="rail-link" id="rail-settings" type="button">设置</button>
-        <span class="rail-version">v0.8.0 · 本地演示</span>
+        <span class="rail-version">v0.8.2 · 本地演示</span>
       </div>
     </aside>
 
@@ -84,10 +85,13 @@
       </header>
 
     <main>
+      <section id="empty-project" class="panel start-panel" hidden>
+        <h1>创建第一个项目</h1><p>填写项目目标，添加小组成员，再一起确认任务分工。</p>
+        <button type="button" class="button primary" id="start-first">＋ 新建项目</button>
+      </section>
       <section class="project-hero">
         <div>
-          <p class="eyebrow">DECLARATIVE TEAM CONTROL PLANE</p>
-          <h1 id="project-title">正在加载项目…</h1>
+          <div class="project-heading"><h1 id="project-title">正在加载项目…</h1><button type="button" id="edit-project" class="button subtle tiny leader-control">编辑项目信息</button></div>
           <p class="hero-sub" id="project-sub">以可审阅作品替代口头进度，把沟通摩擦交给系统。</p>
         </div>
         <div class="hero-meta">
@@ -116,16 +120,15 @@
           <div class="panel dag-panel">
             <div class="panel-head">
               <div>
-                <p class="eyebrow">PROJECT MANIFEST → DAG</p>
+                
                 <h2>项目计划与状态</h2>
               </div>
-              <div class="legend"><button type="button" class="button subtle tiny" id="plan-add-task">＋ 加一条任务</button><button type="button" class="button subtle tiny" data-review-open="">审读与任务变更</button>
-                <span><i class="dot pass"></i>已验收</span>
-                <span><i class="dot review"></i>待验收</span>
-                <span><i class="dot fail"></i>需修订</span>
+              <div class="plan-actions"><button type="button" data-plan-action="analyze" class="button dark tiny">生成计划草稿</button><button type="button" class="button subtle tiny" data-open-member>＋ 添加组员</button><button type="button" class="button subtle tiny" id="plan-add-task">＋ 加一条任务</button><button type="button" class="button subtle tiny" data-review-open="">审读与任务变更</button>
               </div>
             </div>
+            <p id="plan-feedback" class="flow-feedback" role="status" hidden></p>
             <div id="plan-toolbar" class="plan-toolbar" aria-live="polite"></div>
+            <section id="assignment-review" class="assignment-review" aria-label="分配任务负责人" hidden></section>
             <div id="plan-proposal" class="plan-proposal is-hidden" aria-live="polite"></div>
             <form id="plan-import-form" class="plan-import is-hidden" autocomplete="off">
               <label class="plan-import-label">
@@ -176,8 +179,8 @@
               <div class="panel-head compact">
                 <div>
                   <p class="eyebrow">TASK-FIT PROFILES</p>
-                  <h2>成员负载</h2>
-                </div>
+                  <h2>成员与分工</h2>
+                </div><button type="button" class="button subtle tiny" data-open-member>＋ 添加组员</button>
               </div>
               <div id="member-list" class="member-list"></div>
             </section>
@@ -590,7 +593,7 @@
     </main>
 
     <footer>
-      <span>TeamPlane v0.8.0 · 本地演示可切换身份，请使用演示内容</span>
+      <span>TeamPlane v0.8.2 · 本地演示可切换身份，请使用演示内容</span>
       
     </footer>
     </div>
@@ -905,20 +908,38 @@
         <button class="button dark" id="share-save">确认共享</button></div>
     </form>
   </dialog>
+  <dialog id="member-dialog" class="flow-dialog">
+    <form id="member-form"><h2>添加组员</h2>
+      <label>姓名<input name="name" required maxlength="40" autocomplete="off"></label>
+      <label>擅长的技能<input name="skills" placeholder="例如 数据分析、写作、设计"></label>
+      <label>每周可投入小时数<input name="hours" type="number" value="8" min="0.5" step="0.5" required></label>
+      <p class="flow-feedback" role="status" hidden></p>
+      <footer><button type="button" class="button subtle" data-dismiss>取消</button><button class="button dark" type="submit">添加组员</button></footer>
+    </form>
+  </dialog>
+  <dialog id="project-edit-dialog" class="flow-dialog">
+    <form id="project-edit-form"><h2>编辑项目信息</h2>
+      <label>项目名称<input name="title" required maxlength="80"></label>
+      <label>课程或场景<input name="course" maxlength="80"></label>
+      <label>项目说明<textarea name="brief" required minlength="8" rows="4"></textarea></label>
+      <p class="flow-feedback" role="status" hidden></p>
+      <footer><button type="button" class="button subtle" data-dismiss>取消</button><button class="button dark" type="submit">保存修改</button></footer>
+    </form>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/streams.js?v=0.8.12"></script>
-  <script src="/static/conversation.js?v=0.8.12"></script>
-  <script src="/static/assistance.js?v=0.8.12"></script>
-  <script src="/static/team-room.js?v=0.8.12"></script>
-  <script src="/static/review.js?v=0.8.12"></script>
-  <script src="/static/workbench.js?v=0.8.12"></script>
-  <script src="/static/community.js?v=0.8.12"></script>
-  <script src="/static/workspace.js?v=0.8.12"></script>
-  <script src="/static/plan.js?v=0.8.12"></script>
-  <script src="/static/settings.js?v=0.8.12"></script>
-  <script src="/static/people.js?v=0.8.12"></script>
-  <script src="/static/chat-tools.js?v=0.8.12"></script>
-  <script src="/static/dock.js?v=0.8.12"></script>
-  <script src="/static/app.js?v=0.8.12"></script>
+  <script src="/static/streams.js?v=0.8.2-release"></script>
+  <script src="/static/conversation.js?v=0.8.2-release"></script>
+  <script src="/static/assistance.js?v=0.8.2-release"></script>
+  <script src="/static/team-room.js?v=0.8.2-release"></script>
+  <script src="/static/review.js?v=0.8.2-release"></script>
+  <script src="/static/workbench.js?v=0.8.2-release"></script>
+  <script src="/static/community.js?v=0.8.2-release"></script>
+  <script src="/static/workspace.js?v=0.8.2-release"></script>
+  <script src="/static/plan.js?v=0.8.2-release"></script>
+  <script src="/static/settings.js?v=0.8.2-release"></script>
+  <script src="/static/people.js?v=0.8.2-release"></script>
+  <script src="/static/chat-tools.js?v=0.8.2-release"></script>
+  <script src="/static/dock.js?v=0.8.2-release"></script>
+  <script src="/static/app.js?v=0.8.2-release"></script>
 </body>
 </html>

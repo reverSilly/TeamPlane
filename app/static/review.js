@@ -19,7 +19,7 @@ function bindReview() {
   $("#review-task").onchange = () => renderReview().catch(e => toast(e.message));
   document.addEventListener("click", e => {
     const opener = e.target.closest("[data-review-open]");
-    if (opener && state.view === "leader") openReview(opener.dataset.reviewOpen).catch(err => toast(err.message));
+    if (opener && state.view === "leader") openReview(opener.dataset.reviewOpen, opener.dataset.artifactId).catch(err => toast(err.message));
   });
   dialog.addEventListener("click", async e => {
     const button = e.target.closest("[data-review-action]");
@@ -28,7 +28,7 @@ function bindReview() {
     button.disabled = true;
     try {
       if (action === "read") {
-        const file = task.latest_artifact;
+        const file = {id:button.dataset.artifactId};
         const data = await api(reviewFileUrl(file) + "&preview=true");
         if (task.id === selectedReviewTask()?.id && button.isConnected) {
           $("#review-excerpt").textContent = [data.note, data.text].filter(Boolean).join("\n\n");
@@ -57,7 +57,7 @@ function bindReview() {
       let path, body;
       if (form.id === "review-form") {
         path = "manual-audit";
-        body = {reviewer_id:currentSpeaker(), expected_updated_at:task.updated_at, new_status:f.status.value || null,
+        body = {reviewer_id:currentSpeaker(), expected_updated_at:form.dataset.updatedAt, expected_artifact_id:form.dataset.artifactId || null, new_status:f.status.value || null,
           progress_summary:f.note.value, notify_member_message:f.feedback.value, report_to_leader_message:f.memo.value};
       } else {
         path = "dag/preview";
@@ -86,10 +86,15 @@ async function refreshReview(id) {
   if ($("#review-dialog").open && selectedReviewTask()?.id === id) await openReview(id);
 }
 
-async function openReview(id) {
+async function openReview(id, artifactId) {
   const tasks = state.leader?.tasks || [];
   if (!tasks.length) return;
   const preferred = tasks.find(t=>t.id === id) || tasks.find(t=>t.status === "evidence_received") || tasks[0];
+  if (artifactId && preferred.latest_artifact?.id !== artifactId) {
+    toast("作品已更新，请刷新待审列表");
+    await loadLeader();
+    return;
+  }
   $("#review-task").innerHTML = tasks.map(t=>`<option value="${esc(t.id)}">${esc(t.manifest_key)} · ${esc(t.title)} · ${esc(TASK_LABELS[t.status] || t.status)}</option>`).join("");
   $("#review-task").value = preferred.id;
   if (!$("#review-dialog").open) $("#review-dialog").showModal();
@@ -145,12 +150,12 @@ async function renderReview() {
     <h3>验收项</h3><ul>${task.acceptance_criteria.map(s=>`<li>${esc(s)}</li>`).join("") || "<li>尚未设置</li>"}</ul>
     ${upstream.length ? `<p>上游 · ${upstream.map(t=>esc(t.manifest_key)+" "+esc(TASK_LABELS[t.status] || t.status)+(t.latest_artifact ? " · v"+esc(t.latest_artifact.version) : "")).join("；")}</p>` : ""}
     <h3>当前作品</h3>${file ? `<p>${esc(file.filename)} · v${esc(file.version)}</p>
-      ${file.content_path ? `<button class="button subtle tiny" data-review-action="read">查看正文摘录</button>
+      ${file.content_path ? `<button class="button subtle tiny" data-review-action="read" data-artifact-id="${esc(file.id)}">查看正文摘录</button>
       <a class="button subtle tiny" href="${esc(reviewFileUrl(file))}" download>下载原件</a>` : "<p>此版本登记为外部链接。</p>"}
       <button class="button subtle tiny" data-review-action="audit">审读本版作品</button>
       <pre id="review-excerpt"></pre>` : "<p>尚未提交作品</p>"}
     ${task.latest_evidence ? `<details><summary>本版审读记录</summary>${renderReviews(task.latest_evidence)}</details>` : ""}</div>
-    <details open><summary>人工审读</summary><form id="review-form">
+    <details open><summary>人工审读</summary><form id="review-form" data-updated-at="${esc(task.updated_at)}" data-artifact-id="${esc(task.latest_artifact?.id || '')}">
       <label>更新状态<select name="status"><option value="">保留当前状态</option>${statuses.map(s=>`<option value="${s}">${TASK_LABELS[s]}</option>`).join("")}</select></label>
       <label>任务记录<textarea name="note" maxlength="3000" rows="2"></textarea></label>
       <label>发给负责人<textarea name="feedback" maxlength="3000" rows="2"></textarea></label>

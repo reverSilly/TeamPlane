@@ -20,6 +20,7 @@ const planState = {
 const PLAN_SOURCE_LABELS = {
   agent: "Agent 生成",
   human: "人工导入",
+  template: "规则模板",
 };
 
 function planEl(id) {
@@ -251,6 +252,7 @@ async function planPublish() {
   try {
     const result = await api(`/api/proposals/${draft.id}/publish`, { method: "POST" });
     const count = (result.tasks || []).length;
+    planEl("plan-feedback").hidden = true;
     toast(`计划已发布：${count} 个任务已写入任务板`);
     await planLoad(state.projectId);
     if (typeof refreshCurrentView === "function") await refreshCurrentView();
@@ -271,6 +273,7 @@ async function planCancel() {
     planState.draft = null;
     planState.tasks = [];
     planState.byKey = {};
+    planEl("plan-feedback").hidden = true;
     toast("草稿已取消");
     planRender();
     planSyncToolbar();
@@ -283,7 +286,13 @@ async function planCancel() {
 
 async function planAnalyze(instruction = "") {
   if (!state.projectId || planState.busy) return;
+  if (planState.draft && !window.confirm("生成新草稿将替换当前未发布的草稿，继续吗？")) return;
   planState.busy = true;
+  const feedback = planEl("plan-feedback");
+  feedback.hidden = false;
+  feedback.textContent = "正在根据项目说明生成草稿…";
+  const buttons = [...document.querySelectorAll('[data-plan-action="analyze"]')];
+  buttons.forEach(button => button.disabled = true);
   planRender();
   try {
     const draft = await api(`/api/projects/${state.projectId}/plan/analyze`, {
@@ -291,16 +300,22 @@ async function planAnalyze(instruction = "") {
       body: JSON.stringify({ instruction }),
     });
     const count = ((draft.payload && draft.payload.tasks) || []).length;
+    feedback.textContent = (draft.source === "template" ? "已使用规则模板" : "模型已生成草稿") + " · " + count + " 项任务，确认后点「发布计划」。";
     toast(`已生成计划草稿（${count} 个任务）：改完按「发布计划」`);
     if (state.view !== "leader" && typeof switchView === "function") {
       await switchView("leader");
     } else {
-      await planLoad(state.projectId);
+      planState.draft = draft;
+      planApplyRefs(draft.payload.tasks);
+      planRender();
+      planSyncToolbar();
     }
     planScroll();
   } catch (error) {
+    feedback.textContent = "生成失败，可点击「生成计划草稿」重试。" + error.message;
     toast(error.message);
   } finally {
+    buttons.forEach(button => button.disabled = false);
     planState.busy = false;
     planRender();
   }
