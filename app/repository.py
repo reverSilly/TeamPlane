@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing, contextmanager, nullcontext
 from collections.abc import Iterable
 from typing import Any
 
@@ -16,8 +17,24 @@ class Repository:
     is kept narrow so it can be replaced by Postgres without touching agents.
     """
 
-    def __init__(self, database: Database):
+    def __init__(self, database: Database, connection: sqlite3.Connection | None = None):
         self.database = database
+        self._connection = connection
+
+    @contextmanager
+    def transaction(self):
+        """Reserve the write lock before reading a board that will be edited."""
+        if self._connection is not None:
+            yield self
+            return
+        with closing(self.database.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            yield type(self)(self.database, connection)
+
+    def _session(self):
+        if self._connection is not None:
+            return nullcontext(self._connection)
+        return self.database.connect()
 
     # ------------------------------------------------------------------ utils
     @staticmethod
@@ -31,16 +48,16 @@ class Repository:
         return item
 
     def _one(self, query: str, params: Iterable[Any] = ()) -> dict[str, Any] | None:
-        with self.database.connect() as connection:
+        with self._session() as connection:
             return self._decode(connection.execute(query, tuple(params)).fetchone())
 
     def _all(self, query: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
-        with self.database.connect() as connection:
+        with self._session() as connection:
             rows = connection.execute(query, tuple(params)).fetchall()
         return [self._decode(row) for row in rows if row is not None]  # type: ignore[misc]
 
     def _write(self, query: str, params: Iterable[Any] = ()) -> None:
-        with self.database.connect() as connection:
+        with self._session() as connection:
             connection.execute(query, tuple(params))
 
     # --------------------------------------------------------------- projects
@@ -289,7 +306,7 @@ class Repository:
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         artifact_id = new_id("art")
-        with self.database.connect() as connection:
+        with self._session() as connection:
             connection.execute(
                 """
                 INSERT INTO artifacts

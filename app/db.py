@@ -605,6 +605,12 @@ CREATE TABLE IF NOT EXISTS submission_links (
 );
 CREATE INDEX IF NOT EXISTS idx_submission_links_project ON submission_links(project_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_submission_links_task ON submission_links(task_id, created_at);
+CREATE TRIGGER IF NOT EXISTS supersede_pending_submission AFTER INSERT ON submission_links
+BEGIN
+    UPDATE submission_links SET status='superseded'
+    WHERE task_id=NEW.task_id AND status='submitted' AND artifact_id !=
+        (SELECT id FROM artifacts WHERE task_id=NEW.task_id ORDER BY version DESC LIMIT 1);
+END;
 
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
@@ -697,6 +703,10 @@ class Database:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_events_seq ON events(project_id, seq)"
         )
+
+        connection.execute("""UPDATE submission_links SET status='superseded'
+            WHERE status='submitted' AND artifact_id IS NOT
+            (SELECT id FROM artifacts WHERE task_id=submission_links.task_id ORDER BY version DESC LIMIT 1)""")
 
         deliverable_columns = {r[1] for r in connection.execute("PRAGMA table_info(deliverables)")}
         for name, ddl in {
