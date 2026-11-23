@@ -16,6 +16,13 @@ class ProjectCreate(BaseModel):
     owner_name: str = ""
 
 
+class ProjectEdit(BaseModel):
+    member_id: str
+    title: str = Field(min_length=1, max_length=80)
+    brief: str = Field(min_length=8)
+    course: str = Field(default="", max_length=80)
+
+
 class LeaderChange(BaseModel):
     """把项目里的某个成员立为组长（创建者默认是组长，之后可以换人）。"""
 
@@ -89,6 +96,7 @@ class BlockedByCreate(BaseModel):
 class ReviewDecision(BaseModel):
     """A person's call on a piece of work. The checker never fills this in."""
 
+    expected_artifact_id: str | None = None
     expected_updated_at: str | None = None
     decision: Literal["accept", "revise"] = "accept"  # accept | revise
     note: str = ""
@@ -110,6 +118,7 @@ class ShareMessage(BaseModel):
 
 class ManualAuditAction(BaseModel):
     reviewer_id: str | None = None
+    expected_artifact_id: str | None = None
     expected_updated_at: str | None = None
     new_status: Literal["in_progress", "needs_revision", "accepted", "blocked", "evidence_received"] | None = None
     progress_summary: str = Field(default="", max_length=3000)

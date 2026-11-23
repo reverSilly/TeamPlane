@@ -25,6 +25,7 @@ from app.services.delivery import DeliveryService
 from app.services.mcp_servers import MCPService
 from app.services.personas import AgentPersonaService, PersonService
 from app.services.plugins import PluginService
+from app.services.plan_editor import upgrade_task_keys
 from app.services.proposals import PlanProposalService
 from app.services.reconciler import Reconciler
 from app.services.skills import SkillService
@@ -76,6 +77,7 @@ def build_context(settings: Settings) -> AppContext:
     database = Database(settings.db_path)
     database.initialize()
     repo = RepositoryV08(database)
+    upgrade_task_keys(repo)
     reconnect(repo, settings.artifact_dir)
     # 先把页面里存过的覆盖值套到 Settings 上，再建模型客户端：
     # 否则启动瞬间的 LLMClient 会用旧网关，页面显示的和实际跑的是两套配置。
@@ -120,7 +122,7 @@ def build_context(settings: Settings) -> AppContext:
         reconciler=workflow.reconciler,
         artifacts=artifacts,
         dashboard=dashboard,
-        delivery=DeliveryService(repo),
+        delivery=DeliveryService(repo, settings.artifact_dir),
         copilot=copilot,
         profiles=profiles,
         compiler_module=CompilerModuleService(

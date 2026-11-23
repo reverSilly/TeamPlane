@@ -13,6 +13,10 @@ def client(tmp_path):
     settings = Settings(
         db_path=tmp_path / "test.db",
         artifact_dir=tmp_path / "artifacts",
+        export_dir=tmp_path / "exports",
+        mcp_config_path=tmp_path / "mcp_servers.json",
+        credential_path=tmp_path / "credentials.json",
+        skill_state_path=tmp_path / "skills.json",
         demo_seed=True,
         llm_api_key=None,
     )
@@ -26,6 +30,10 @@ def blank_client(tmp_path):
     settings = Settings(
         db_path=tmp_path / "blank.db",
         artifact_dir=tmp_path / "artifacts",
+        export_dir=tmp_path / "exports",
+        mcp_config_path=tmp_path / "mcp_servers.json",
+        credential_path=tmp_path / "credentials.json",
+        skill_state_path=tmp_path / "skills.json",
         demo_seed=False,
         llm_api_key=None,
     )
@@ -127,6 +135,10 @@ def stubbed(tmp_path):
     settings = Settings(
         db_path=tmp_path / "stub.db",
         artifact_dir=tmp_path / "artifacts",
+        export_dir=tmp_path / "exports",
+        mcp_config_path=tmp_path / "mcp_servers.json",
+        credential_path=tmp_path / "credentials.json",
+        skill_state_path=tmp_path / "skills.json",
         demo_seed=True,
         llm_api_key="test-key",
         llm_model="stub-model",

@@ -7,7 +7,7 @@
 用法（两个终端）：
 
     # 1) 起服务（默认 127.0.0.1:8799）
-    cd TeamPlane-v0.8.0 && PYTHONPATH=. .venv/bin/python scripts/mcp_selftest.py
+    cd TeamPlane-v0.8.2 && PYTHONPATH=. .venv/bin/python scripts/mcp_selftest.py
 
     # 2) 探测它：界面在 右侧工作台 → MCP → 登记 http://127.0.0.1:8799/mcp → 连接探测
     #    也可以直接打接口
@@ -23,7 +23,13 @@ from __future__ import annotations
 
 import os
 
-from mcp.server.mcpserver import MCPServer
+try:  # MCP 1.x
+    from mcp.server.fastmcp import FastMCP as MCPServer
+except ImportError:  # MCP 2.x
+    try:
+        from mcp.server.mcpserver import MCPServer
+    except ImportError:
+        from mcp.server import MCPServer
 
 mcp = MCPServer("teamplane-selftest")
 

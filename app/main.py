@@ -48,7 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="TeamPlane",
-        version="0.8.0",
+        version="0.8.2",
         description=(
             "A declarative collaboration control plane for human-agent teams. "
             "Evidence over self-reported progress; people over dashboards."
@@ -118,5 +118,4 @@ app = create_app()
 def run() -> None:
     import uvicorn
 
-    settings = get_settings()
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=settings.demo_seed)
+    uvicorn.run("app.main:app", host="127.0.0.1", port=8000)

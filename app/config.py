@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "TeamPlane"
-    version: str = "0.8.0"
+    version: str = "0.8.2"
     db_path: Path = Path("data/teamplane.db")
     artifact_dir: Path = Path("data/artifacts")
     export_dir: Path = Path("data/exports")

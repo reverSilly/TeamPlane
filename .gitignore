@@ -6,7 +6,9 @@ __pycache__/
 .env
 data/*.db
 data/*.db-*
+data/*.json
 data/artifacts/
+data/exports/
 dist/
 build/
 *.egg-info/
