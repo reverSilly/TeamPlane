@@ -106,6 +106,7 @@ const EVENT_LABELS = {
   "workflow.failed": "项目检查失败",
   "member.joined": "成员加入",
   "assignment.edited": "分工已调整",
+  "plan.task_renumbered": "已修复重复的任务编号",
   "project.created": "项目已创建",
 };
 
@@ -214,6 +215,7 @@ function switchProject(projectId, options = {}) {
   url.searchParams.set("project", projectId);
   url.searchParams.delete("member");
   // 新建项目后直接让 Agent 把说明拆成草稿，用户不用再找按钮。
+  if (options.created) url.searchParams.set("view", "leader");
   if (options.autoplan) url.searchParams.set("autoplan", "1");
   else url.searchParams.delete("autoplan");
   window.location.href = url.toString();
@@ -252,8 +254,7 @@ async function createProject(event) {
         owner_name: ownerName,
       }),
     });
-    toast("项目已创建，正在按你的说明生成计划草稿…");
-    switchProject(project.id, { autoplan: true });
+    switchProject(project.id, { created: true, autoplan: $("#project-autoplan").checked });
   } catch (error) {
     toast(error.message);
     button.disabled = false;
@@ -269,8 +270,10 @@ async function init() {
     state.bootstrap = await api(
       requestedProject ? `/api/bootstrap?project_id=${encodeURIComponent(requestedProject)}` : "/api/bootstrap"
     );
+    bindProjectControls();
     if (!state.bootstrap.project_id) {
-      $(".view-panel").innerHTML = '<div class="empty-state">当前没有项目。在左侧点「+ 新建」创建第一个。</div>';
+      document.body.classList.add("no-project");
+      $("#empty-project").hidden = false;
       renderProjectList();
       dockInitIfReady();
       return;
@@ -308,6 +311,24 @@ function dockInitIfReady() {
 function bindEvents() {
   bindChat();
   bindReview();
+  $("#assignment-review").addEventListener("change", async event => {
+    const select = event.target.closest("select[data-assignee]");
+    if (!select) return;
+    const controls = $$("#assignment-review select, #plan-toolbar button");
+    controls.forEach(control => control.disabled = true);
+    try {
+      const task = await api(`/api/projects/${state.projectId}/assignments/${select.dataset.assignee}`, {
+        method: "PATCH", body: JSON.stringify({owner_id: select.value || null})
+      });
+      const card = state.dashboard.tasks.find(item => item.id === task.id);
+      card.proposed_owner_id = task.proposed_owner_id;
+      toast("候选负责人已保存");
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      renderPlanToolbar(state.dashboard);
+    }
+  });
   $$(".view-tab").forEach((tab) => {
     tab.addEventListener("click", () => switchView(tab.dataset.view));
   });
@@ -388,9 +409,9 @@ function bindEvents() {
     } else if (action === "report-blocker") {
       openBlocker(button.dataset.taskId, button.dataset.memberId);
     } else if (action === "accept-task") {
-      await decideTask(button.dataset.taskId, "accept");
+      await decideTask(button, "accept");
     } else if (action === "revise-task") {
-      await decideTask(button.dataset.taskId, "revise");
+      await decideTask(button, "revise");
     } else if (action === "decide-replan") {
       await decideReplan(button.dataset.replanId, button.dataset.accepted === "true");
     } else if (action === "make-leader") {
@@ -413,7 +434,16 @@ function bindEvents() {
   $("#blocker-cancel").addEventListener("click", () => $("#blocker-dialog").close());
   $("#blocker-form").addEventListener("submit", submitBlocker);
 
-  // 左侧边栏：项目列表 / 新建项目 / 个人画像 / 设置
+  $("#rail-profile")?.addEventListener("click", () => switchView("people"));
+  $("#rail-settings")?.addEventListener("click", () => switchView("settings"));
+}
+
+function bindProjectControls() {
+  $("#start-first").onclick = () => {
+    $("#project-create-form").classList.remove("is-hidden");
+    $("#project-create-title").focus();
+  };
+  // 左侧边栏：项目列表 / 新建项目
   $("#rail-new-project")?.addEventListener("click", () => {
     const form = $("#project-create-form");
     form.classList.toggle("is-hidden");
@@ -441,8 +471,65 @@ function bindEvents() {
     url.search = state.projectId ? `?project=${encodeURIComponent(state.projectId)}` : "";
     window.location.href = url.toString();
   });
-  $("#rail-profile")?.addEventListener("click", () => switchView("people"));
-  $("#rail-settings")?.addEventListener("click", () => switchView("settings"));
+  bindProjectForms();
+}
+
+function bindProjectForms() {
+  const memberDialog = $("#member-dialog");
+  const editDialog = $("#project-edit-dialog");
+  $$("[data-open-member]").forEach(button => button.onclick = () => {
+    $("#member-form").reset();
+    memberDialog.querySelector('[role="status"]').hidden = true;
+    memberDialog.showModal();
+  });
+  $("#edit-project").onclick = async () => {
+    try {
+      const project = await api("/api/projects/" + state.projectId);
+      const fields = $("#project-edit-form").elements;
+      for (const key of ["title", "course", "brief"]) fields.namedItem(key).value = project[key] || "";
+      editDialog.querySelector('[role="status"]').hidden = true;
+      editDialog.showModal();
+    } catch (err) { toast(err.message); }
+  };
+  $$("[data-dismiss]").forEach(button => button.onclick = () => button.closest("dialog").close());
+  for (const form of [$("#member-form"), $("#project-edit-form")]) {
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const save = form.querySelector('[type="submit"]');
+      if (save.disabled) return;
+      save.disabled = true;
+      const data = new FormData(form);
+      const base = "/api/projects/" + state.projectId;
+      const adding = form.id === "member-form";
+      try {
+        if (adding) {
+          const added = await api(base + "/members", {method: "POST", body: JSON.stringify({
+            name: data.get("name").trim(), skills: data.get("skills").split(/[，,、；;]/).map(s => s.trim()).filter(Boolean),
+            available_hours: Number(data.get("hours"))
+          })});
+          state.bootstrap.members.push(added);
+          renderMemberSelect();
+        } else {
+          const updated = await api(base, {method: "PATCH", body: JSON.stringify({
+            ...Object.fromEntries(data), member_id: planLeaderId()
+          })});
+          const entry = state.bootstrap.projects.find(item => item.id === updated.id);
+          if (entry) entry.title = updated.title;
+          $("#project-title").textContent = updated.title;
+          state.heroLoadedFor = null;
+          renderProjectList();
+        }
+        form.closest("dialog").close();
+        toast(adding ? "组员已加入，可在分工时选择" : "项目信息已保存");
+        await refreshCurrentView();
+      } catch (err) {
+        const info = form.querySelector('[role="status"]');
+        info.hidden = false;
+        info.textContent = err.message;
+        toast(err.message);
+      } finally { save.disabled = false; }
+    };
+  }
 }
 
 function rememberView() {
@@ -549,7 +636,7 @@ function renderSubmissions(items) {
           <strong>${esc(item.manifest_key || item.task_id)} · ${esc(item.task_title || "")}</strong>
           <span>${esc(item.member_name || "")} 提交 ${esc(item.filename || "")} · v${esc(item.version || 1)} · ${esc(fmtDate(item.created_at))}</span>
         </div>
-        <button type="button" class="button subtle tiny" data-review-open="${esc(item.task_id)}">去审阅</button>
+        <button type="button" class="button subtle tiny" data-review-open="${esc(item.task_id)}" data-artifact-id="${esc(item.artifact_id)}">去审阅</button>
       </article>`).join("")}
   `;
 }
@@ -654,8 +741,20 @@ const PLAN_LABELS = {
   export: "导出计划",
 };
 
-// 计划与状态条：只陈述「现在缺哪一步」，不再提供「拆解任务计划」——
-// 分析与拆解已经移到右侧对话框（对话里让 Agent 出草稿），这里只留导入与审批后的推进。
+function renderAssignmentReview(tasks, members, visible) {
+  const panel = $("#assignment-review");
+  panel.hidden = !visible;
+  if (!visible) { panel.replaceChildren(); return; }
+  const rows = orderedTasks(tasks).map(task => {
+    const selected = task.proposed_owner_id || task.owner_id;
+    const options = members.filter(member => member.role !== "observer").map(member =>
+      `<option value="${esc(member.id)}" ${member.id === selected ? "selected" : ""}>${esc(member.name)}</option>`).join("");
+    return `<label><span><small>${esc(task.manifest_key)}</small> ${esc(task.title)}</span>
+      <select data-assignee="${esc(task.id)}"><option value="">请选择负责人</option>${options}</select></label>`;
+  });
+  panel.innerHTML = "<h3>分配任务负责人</h3>" + rows.join("");
+}
+
 function renderPlanToolbar(data) {
   const bar = $("#plan-toolbar");
   if (!bar) return;
@@ -665,23 +764,22 @@ function renderPlanToolbar(data) {
   const draftCount = window.planUI?.taskCount?.() || 0;
   const planReady = Boolean(project.manifest_approved_at);
   const assignReady = Boolean(project.assignment_approved_at);
-  const proposed = tasks.filter((task) => task.proposed_owner_id && !task.owner_id).length;
+  const proposed = tasks.filter(task => task.proposed_owner_id || task.owner_id).length;
+  renderAssignmentReview(tasks, data.members || [], tasks.length > 0 && planReady && !assignReady && !draft);
   let hint = "";
   let steps = [];
   if (draft) {
     hint = `有一份待发布的计划草稿（${draftCount} 个任务）：在下方直接改，按「发布计划」才真正改写任务板。`;
     steps = tasks.length ? ["run", "import"] : ["import"];
   } else if (!tasks.length) {
-    hint = "还没有计划：在右侧对话框点「分析项目 · 出计划」让 Agent 拆解，或在下面手动导入。";
+    hint = "先添加组员，再生成计划草稿或导入已有计划。";
     steps = ["import"];
   } else if (!planReady) {
     hint = `已拆出 ${tasks.length} 个任务，确认无误后批准，任务图才正式生效。`;
     steps = ["approve", "import"];
   } else if (!assignReady) {
-    hint = proposed
-      ? `已有 ${proposed} 个任务拿到候选负责人，确认后即可开工。`
-      : "任务计划已生效，下一步按画像把任务分给成员。";
-    steps = proposed ? ["approve-assign", "assign", "import"] : ["assign", "import"];
+    hint = `已选负责人 ${proposed} / ${tasks.length}。可逐项选择，或按画像推荐；核对后点「确认分工」。`;
+    steps = proposed === tasks.length ? ["approve-assign", "assign", "import"] : ["assign", "import"];
   } else {
     hint = "计划与分工都已生效，接下来收证据、逐条验收。";
     steps = ["run", "import"];
@@ -816,7 +914,7 @@ function renderDag(data) {
   const tasks = orderedTasks(data.tasks || []);
   if (!tasks.length) {
     container.innerHTML =
-      '<div class="empty-state"><strong>还没有项目计划</strong>在右侧对话框点「分析项目 · 出计划」，或在工具条点「手动导入计划」。</div>';
+      '<div class="empty-state"><strong>还没有项目计划</strong>在上方点「生成计划草稿」，确认后即可发布。</div>';
     return;
   }
 
@@ -840,7 +938,7 @@ function taskRow(task) {
           <span>${(task.dependencies || []).length ? `依赖 ${esc(task.dependencies.join("、"))}` : "无上游依赖"}</span>
           ${task.estimated_hours ? `<span>预估 ${esc(task.estimated_hours)}h</span>` : ""}
           ${(task.acceptance_criteria || []).length ? `<span>${task.acceptance_criteria.length} 条验收</span>` : ""}
-          ${task.projection_stale ? '<span class="tag stale">投影待重算</span>' : ""}
+          ${artifact && task.projection_stale ? '<span class="tag stale" title="请按当前任务要求核对这份作品">作品待复核</span>' : ""}
         </p>
       </div>
       <div class="task-time">
@@ -943,8 +1041,8 @@ function openTaskDetail(taskId) {
       <button type="button" class="button subtle tiny" data-review-open="${esc(task.id)}">审读与变更</button>
       ${
         canAccept
-          ? `<button type="button" class="button subtle tiny" data-action="accept-task" data-task-id="${esc(task.id)}">确认通过</button>
-             <button type="button" class="button subtle tiny" data-action="revise-task" data-task-id="${esc(task.id)}">退回修改</button>`
+          ? `<button type="button" class="button subtle tiny" data-action="accept-task" data-task-id="${esc(task.id)}" data-artifact-id="${esc(task.latest_artifact?.id || '')}" data-updated-at="${esc(task.updated_at)}">确认通过</button>
+             <button type="button" class="button subtle tiny" data-action="revise-task" data-task-id="${esc(task.id)}" data-artifact-id="${esc(task.latest_artifact?.id || '')}" data-updated-at="${esc(task.updated_at)}">退回修改</button>`
           : ""
       }
     </div>`;
@@ -1377,14 +1475,15 @@ async function submitBlocker(event) {
   }
 }
 
-async function decideTask(taskId, decision) {
+async function decideTask(button, decision) {
+  const {taskId, artifactId, updatedAt} = button.dataset;
   const prompt = decision === "revise" ? "退回原因（可留空，会记进事件日志）" : "确认备注（可留空）";
   const note = window.prompt(prompt, "");
   if (note === null) return;
   try {
     await api(`/api/tasks/${taskId}/review`, {
       method: "POST",
-      body: JSON.stringify({ decision, note, expected_updated_at: state.leader.tasks.find(t=>t.id === taskId)?.updated_at }),
+      body: JSON.stringify({ decision, note, expected_updated_at: updatedAt, expected_artifact_id: artifactId || null }),
     });
     toast(decision === "revise" ? "已退回，等成员改完再读一次" : "已确认通过");
     await loadLeader();
